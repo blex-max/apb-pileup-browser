@@ -700,7 +700,7 @@ static e2::Delta seq1 (
       iGc += opSz;
     }
     else if (opConsumeType == consumesQueryAndRef) {
-      auto opLenRemain = opSz;
+      size_t opLenRemain = opSz;
       iQuery += skipOffscreenBases;
       opLenRemain -= skipOffscreenBases;
 
@@ -836,7 +836,7 @@ void draw_main_to_buffer()
         activeCols.emplace_back (&col);
         // +1 per column for the field separator drawn after it
         // (see draw_table::)
-        tableWidth += col.displayWidth + 1;
+        tableWidth += static_cast<uint16_t> (col.displayWidth + 1);
       }
     }
     // Reserve room for at least one column of alignment/pileup

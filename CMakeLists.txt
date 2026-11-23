@@ -111,8 +111,10 @@ target_compile_options(apb
   -Wnull-dereference
   -Wformat=2
   -Werror=return-type
-  -Wno-c99-designator
 )
+if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+  target_compile_options(apb PRIVATE -Wno-c99-designator)
+endif()
 target_include_directories(apb
   PRIVATE
   src
@@ -145,7 +147,9 @@ if(APB_BUILD_TESTS)
   )
   add_dependencies(apb-tests apb)
   target_compile_definitions(apb-tests PRIVATE ${APB_COMPILE_DEFINITIONS})
-  target_compile_options(apb-tests PRIVATE -Wno-c99-designator)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    target_compile_options(apb-tests PRIVATE -Wno-c99-designator)
+  endif()
   target_include_directories(apb-tests PRIVATE src tests)
   target_link_libraries(apb-tests
     PRIVATE

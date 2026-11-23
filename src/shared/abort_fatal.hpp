@@ -21,7 +21,7 @@ template <typename... Args>
 {
   std::string varInfo;
   size_t pos = 0;
-  auto appendNext = [&] (const auto& value) {
+  [[maybe_unused]] auto appendNext = [&] (const auto& value) {
     auto comma = varNames.find (',', pos);
     auto name = varNames.substr (
         pos, comma == std::string_view::npos ? std::string_view::npos
