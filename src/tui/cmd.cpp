@@ -197,32 +197,32 @@ static constexpr auto colDesc = std::to_array<std::string_view> ({
 static constexpr Cmd selectCmd{
     colNames, "<field-name>...", colDesc,
     [] (std::string_view args) -> CmdResult {
+      CMD_CLEAN_SQL (args, selectCmd);
+
       if (args.empty()) {
         // TODO: fail? reset?
       }
 
       std::remove_reference_t<decltype (*apb_parse_select (args))>
-          selTerms;
+          newSelTerms;
       if (const auto ret = apb_parse_select (args); !ret) {
-        // TODO: fail
-        const auto& err = ret.error();
-        switch (err.type) {
-        case apb_parse_select_err_t::comment:
-        case apb_parse_select_err_t::imbalancedParens:
-        case apb_parse_select_err_t::imbalancedQuotes:
-        case apb_parse_select_err_t::unexpectedEoS:
-        case apb_parse_select_err_t::illegalChar:
-          break;
-        }
+        return {false, CMD_FMT_FAIL (to_string (ret.error()))};
       }
       else {
-        selTerms = *ret;
+        newSelTerms = *ret;
       }
 
       {
         // check duplicated aliases
+        // FIXME: this won't work as written -
+        // apb_parse_select returns aliases
+        // retaining their surrounding quotes.
+        // Would need to strip outer quotes.
+        // Since we don't directly use the alias
+        // field of the struct anyway, best place to do this
+        // is probably in apb_parse_select itself
         std::vector<std::string_view> seen{};
-        for (const auto& term : selTerms) {
+        for (const auto& term : newSelTerms) {
           if (term.asAlias == std::nullopt) {
             continue;
           }
@@ -256,51 +256,10 @@ static constexpr Cmd selectCmd{
       // as a column with col_to_string
       // TODO!
 
-      // FIXME: old code:
-      auto& tableCols = g_ui::tableCols;
-      std::vector<std::string> nowVisible;
-      std::vector<std::string> nowHidden;
-      for (const auto& tok : tokens) {
-        bool tokMatch = false;
-        for (auto& col : tableCols) {
-          if (tok == col.fieldName) {
-            tokMatch = true;
-            if (col.visible) {
-              nowHidden.emplace_back (tok);
-            }
-            else {
-              nowVisible.emplace_back (tok);
-            }
-            col.visible = !col.visible;
-            continue;
-          }
-        }
-        if (!tokMatch) {
-          return {
-              false, CMD_FMT_FAIL (
-                         fmt::format (
-                             "Column \"{}\" not known or "
-                             "unavailable for display",
-                             tok
-                         )
-                     )
-          };
-        }
-      }
+      auto query = g_db::userQuery;
+      query.select = newSelTerms;
 
-      std::string outMsg;
-      if (!nowVisible.empty()) {
-        outMsg +=
-            fmt::format ("Showing: {}", fmt::join (nowVisible, ", "));
-      }
-      if (!nowHidden.empty()) {
-        if (!outMsg.empty()) {
-          outMsg += "|";
-        }
-        outMsg += fmt::format ("Hiding: {}", fmt::join (nowHidden, ", "));
-      }
-
-      return {true, outMsg};
+      CMD_TRY_APPLY_QUERY (query, args, CMD_GENERIC_SUCCESS);
     }
 };
 

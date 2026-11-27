@@ -9,8 +9,11 @@
 #include <string_view>
 #include <vector>
 
+#include "tui/parse_select.hpp"
+
 // User-supplied query components input at command prompt
 struct QueryFragments {
+  std::vector<apb_sel_term_t> select;
   std::string where;
   std::string orderBy;
 };

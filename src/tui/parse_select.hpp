@@ -27,6 +27,7 @@ struct apb_parse_select_err_t {
   size_t column = 0;
   std::optional<std::string> ch = std::nullopt;
 };
+std::string to_string (const apb_parse_select_err_t& err);
 
 // Parse an SQL select clause into terms, identifying if each
 // term has a column alias name as indicated by a top-level AS.

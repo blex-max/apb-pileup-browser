@@ -24,7 +24,7 @@ enum sql_fsm_state_t : uint8_t {
 };
 }  // namespace
 
-static std::string to_string (const apb_parse_select_err_t& err)
+std::string to_string (const apb_parse_select_err_t& err)
 {
   std::string msg = "Error in select clause at column ";
   msg += std::to_string (err.column);
