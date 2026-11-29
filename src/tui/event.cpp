@@ -28,9 +28,8 @@ void handle_event (const tb_event* ev)
   apb_log::log_push (
       fmt::format (
           "Recieved event: .type: {}, .key: {}, .ch: {}, .mod: {}, .w: "
-          "{}, .h: {}\n\tinput buffer: {}",
-          ev->type, ev->key, ev->ch, ev->mod, ev->w, ev->h,
-          apb_read_tb2_global_in()
+          "{}, .h: {}",
+          ev->type, ev->key, ev->ch, ev->mod, ev->w, ev->h
       )
   );
 

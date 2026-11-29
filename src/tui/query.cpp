@@ -9,7 +9,6 @@
 #include <cstdint>
 #include <string>
 #include <string_view>
-#include <utility>
 #include <vector>
 
 #include "apb_db/apb_db_schema.hpp"
@@ -140,7 +139,7 @@ int set_query (const QueryFragments& query)
   // order by source is mandatory for purposes
   // of multi-alignment view. Irrelevant
   // for single-file view.
-  userQuerySuffix.append (" ORDER BY source");
+  userQuerySuffix.append (" ORDER BY source_id");
   if (!query.orderBy.empty()) {
     userQuerySuffix.append (", ");
     userQuerySuffix.append (query.orderBy);
@@ -161,9 +160,7 @@ int set_query (const QueryFragments& query)
       sqlite3_finalize (o_createTblStmt);
     });
     if (const auto rc = sqlite3_prepare_v2 (
-            conn, sqlCreateTempTable.data(),
-            static_cast<int> (sqlCreateTempTable.size()), &o_createTblStmt,
-            NULL
+            conn, sqlCreateTempTable.data(), -1, &o_createTblStmt, NULL
         );
         rc != SQLITE_OK) {
       return rc;
