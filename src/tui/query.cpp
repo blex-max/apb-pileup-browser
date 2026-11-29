@@ -1,12 +1,14 @@
 #include "query.hpp"
 
 #include <fmt/format.h>
+#include <fmt/ranges.h>
 #include <sqlite3.h>
 
 #include <algorithm>
 #include <cctype>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -126,42 +128,55 @@ namespace tui_state::db {
 // to take a context object of ptrs to all relevant globals
 int set_query (const QueryFragments& query)
 {
-  std::string userQuerySuffix;
+  // Materialise temp table of ordered rowids of `reads` from user query,
+  // to avoid paying the cost of sorting every frame.
+  std::string sqlCreateQueryTempTable =
+      "CREATE TEMP TABLE new_ordered_query AS SELECT id, source_id";
+  // Materialise AS-aliased columns so user can refer to them
+  // by name in subsequent WHERE/ORDER BY
+  for (const auto& selTerm : query.select) {
+    if (selTerm.asAlias == std::nullopt) {
+      continue;
+    }
+    sqlCreateQueryTempTable += ", ";
+    sqlCreateQueryTempTable += selTerm.tok;
+  }
+  sqlCreateQueryTempTable += " FROM reads ";
+
   // build WHERE
   if (!query.where.empty()) {
-    userQuerySuffix.append ("WHERE ");
-    userQuerySuffix.append (query.where);
+    sqlCreateQueryTempTable.append ("WHERE ");
+    sqlCreateQueryTempTable.append (query.where);
     // add newline to avoid issues from user sql e.g. trailing
     // -- comment
-    userQuerySuffix.append ("\n");
+    sqlCreateQueryTempTable.append ("\n");
   }
 
   // order by source is mandatory for purposes
   // of multi-alignment view. Irrelevant
   // for single-file view.
-  userQuerySuffix.append (" ORDER BY source");
+  sqlCreateQueryTempTable.append (" ORDER BY source_id");
   if (!query.orderBy.empty()) {
-    userQuerySuffix.append (", ");
-    userQuerySuffix.append (query.orderBy);
-    userQuerySuffix.append ("\n");
+    sqlCreateQueryTempTable.append (", ");
+    sqlCreateQueryTempTable.append (query.orderBy);
+    sqlCreateQueryTempTable.append ("\n");
   }
 
+  DLOG (
+      fmt::format (
+          "After appending user terms, temp table creation "
+          "statement is: {}",
+          sqlCreateQueryTempTable
+      )
+  );
+
   {
-    // Materialise temp table of ordered rowids of `reads` from user query,
-    // to avoid paying the cost of sorting every frame.
-    const auto sqlCreateTempTable = fmt::format (
-        "CREATE TEMP TABLE new_ordered_query AS SELECT id, source_id FROM "
-        "reads "
-        "{}\n;",
-        userQuerySuffix
-    );
     sqlite3_stmt* o_createTblStmt = nullptr;
     Defer stmt_cleanup ([&o_createTblStmt]() {
       sqlite3_finalize (o_createTblStmt);
     });
     if (const auto rc = sqlite3_prepare_v2 (
-            conn, sqlCreateTempTable.data(),
-            static_cast<int> (sqlCreateTempTable.size()), &o_createTblStmt,
+            conn, sqlCreateQueryTempTable.data(), -1, &o_createTblStmt,
             NULL
         );
         rc != SQLITE_OK) {
@@ -254,6 +269,36 @@ int set_query (const QueryFragments& query)
     }
     TUI_ASSERT (rc == SQLITE_DONE, rc);
   }
+
+  // TODO: add optional fields as beyond those 4 mandatory ones?
+  // FIXME: NOV 29TH this is as far as I got with displaying arbitrary
+  // cols before realising it's not the most important thing to focus
+  // on before I leave. I also realised that a better way to get the
+  // alias for each column, and thereby support `f foo` style aliasing
+  // also might be to prepare a throwaway select statement in the command,
+  // use get column name, and if the result == the token | the token - quotes,
+  // then no alias was used. But I need to check this. I definitely want to
+  // keep the toggling-columns interface, so it is necessary to lex the input
+  // check for dups, check for shadowing of preexisting columns, and add/remove
+  // individual tokens. Aliases are mandatory all terms except those which
+  // refer only to prexisting columns. This ensures I can reliably identify
+  // columns for toggling and avoids the USER getting confused about
+  // the name of the column needing to be quoted if it's called e.g.
+  // "basequal > 20"...
+  std::string sqlUserDisplayQuery =
+      "SELECT r.start, r.cig32, r.seq, r.qual";
+
+  // std::string userSelectFragment = [&query]() {
+  //   std::string out;
+  //   for (const auto& term : query.select) {
+  //     out += term.tok;
+  //     out += ", ";
+  //   }
+  //   return out;
+  // }();
+  // std::string sqlUserDisplayQuery = fmt::format (
+  //     R"sql(SELECT r.start, r.cig32, r.seq, r.qual{}{} FROM ordered_query o JOIN reads r ON r.id = o.id WHERE o.rowid > ?1 ORDER BY o.rowid LIMIT ?2;)sql", userSelectFragment.empty() ? "" : ",", userSelectFragment
+  // )
 
   sqlite3_stmt* br_newDisplayStmt = nullptr;
   // prepare statement wherein the starting row (offset) and number of rows to be retrieved can

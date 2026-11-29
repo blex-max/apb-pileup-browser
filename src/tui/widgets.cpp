@@ -436,8 +436,7 @@ struct ReadAlnFields {
   int64_t rStart;
   std::optional<std::string> seq;
   std::optional<std::string> qual;
-  const uint32_t* cig_br;
-  uint64_t nCig;
+  std::span<const uint32_t> br_cig;  // valid until next step/reset
 };
 
 
@@ -476,20 +475,21 @@ std::string clip_label (uint32_t op)
 
 ReadAlnFields get_seq1_read_fields (sqlite3_stmt* br_stmtRow)
 {
+  const auto* br_cig = static_cast<const uint32_t*> (
+      sqlite3_column_blob (br_stmtRow, schema::UserReadViewSelect::cig32)
+  );
+  // after column_blob, per sqlite3 docs
+  const auto nCig = static_cast<size_t> (sqlite3_column_bytes (
+                        br_stmtRow, schema::UserReadViewSelect::cig32
+                    )) /
+                    sizeof (uint32_t);
   return {
       .rStart = sqlite3_column_int64 (
           br_stmtRow, schema::UserReadViewSelect::start
       ),
       .seq = col_text (br_stmtRow, schema::UserReadViewSelect::seq),
       .qual = col_text (br_stmtRow, schema::UserReadViewSelect::qual),
-      .cig_br = static_cast<const uint32_t*> (sqlite3_column_blob (
-          br_stmtRow, schema::UserReadViewSelect::cig32
-      )),
-      // after column_blob, per sqlite3 docs
-      .nCig = static_cast<uint64_t> (sqlite3_column_bytes (
-                  br_stmtRow, schema::UserReadViewSelect::cig32
-              )) /
-              sizeof (uint32_t)
+      .br_cig = {br_cig, nCig}
   };
 };
 
@@ -527,8 +527,8 @@ static void clips1 (
     const e2::Style& qualStyle
 )
 {
-  const auto* cig = readFields.cig_br;
-  const auto nCig = readFields.nCig;
+  const auto cig = readFields.br_cig;
+  const auto nCig = cig.size();
 
   // set cell by genomic position; no-op outside pane
   const auto setAtGPos = [&fa, yStart] (
@@ -564,8 +564,9 @@ static void clips1 (
       return;
     }
     const auto len = bam_cigar_oplen (op);
-    const auto qStart =
-        static_cast<size_t> (bam_cigar2qlen (static_cast<int> (iOp), cig));
+    const auto qStart = static_cast<size_t> (
+        bam_cigar2qlen (static_cast<int> (iOp), cig.data())
+    );
     setAtGPos (gStart, 0, '(', bold);
     for (size_t i = 0; i < len; ++i) {
       const auto gBase = gStart + 1 + static_cast<int64_t> (i);
@@ -598,7 +599,8 @@ static void clips1 (
   while (iTrail > nLead && is_clip (cig[iTrail - 1])) {
     --iTrail;
   }
-  gPos = readFields.rStart + bam_cigar2rlen (static_cast<int> (nCig), cig);
+  gPos = readFields.rStart +
+         bam_cigar2rlen (static_cast<int> (nCig), cig.data());
   for (size_t iOp = iTrail; iOp < nCig; ++iOp) {
     drawClip (gPos, iOp);
     gPos += clipWidth (cig[iOp]);
@@ -631,8 +633,8 @@ static std::pair<std::vector<InsPlacement>, int> place_ins (
   std::vector<int64_t> rowEnds;
   auto iGc = readFields.rStart;
   size_t iQuery = 0;
-  for (size_t iOp = 0; iOp < readFields.nCig; iOp++) {
-    const auto op = readFields.cig_br[iOp];
+  for (size_t iOp = 0; iOp < readFields.br_cig.size(); iOp++) {
+    const auto op = readFields.br_cig[iOp];
     const auto len = bam_cigar_oplen (op);
     const auto anchorGPos = iGc - 1;
     if (bam_cigar_op (op) == BAM_CINS &&
@@ -777,8 +779,8 @@ static e2::Delta seq1 (
   size_t iQuery = 0;
   // locus start always <= readFields.rStart
   // FOR EACH OP
-  for (size_t iOp = 0; iOp < readFields.nCig; iOp++) {
-    const auto op = readFields.cig_br[iOp];
+  for (size_t iOp = 0; iOp < readFields.br_cig.size(); iOp++) {
+    const auto op = readFields.br_cig[iOp];
     const auto opConsumeType = bam_cigar_type (bam_cigar_op (op));
     const auto opSz = bam_cigar_oplen (op);
     const auto opOnScreen = (iGc + opSz) >= fa.writeStartXGPos;

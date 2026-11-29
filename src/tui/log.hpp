@@ -4,6 +4,15 @@
 #include <string>
 #include <string_view>
 
+#ifdef DEBUG_LOG
+#define DLOG(msg)            \
+  do {                       \
+    apb_log::log_push (msg); \
+  } while (0)
+#else
+#define DLOG(msg)
+#endif
+
 namespace apb_log {
 
 inline constexpr std::string_view crashLogPath = "apb-crash-log.txt";
