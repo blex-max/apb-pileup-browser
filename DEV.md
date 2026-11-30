@@ -92,6 +92,7 @@ Dependencies will be properly credited in the README in future.
 |---|---|---|
 | htslib | ≥1.17 | system, `pkg-config` (or `-DHTSLIB_INCLUDE_DIR`/`-DHTSLIB_LIBRARY`) |
 | sqlite3 | 3.54.1 | Vendored |
+| sqlite3 QRF (`ext/qrf`) | 3.54.1 | Vendored |
 | termbox2 | 605398fa | Vendored |
 | fmt | v12.2.0 | Vendored |
 | doctest | v2.5.3 | Vendored |

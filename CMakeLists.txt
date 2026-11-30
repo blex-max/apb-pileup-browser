@@ -42,7 +42,7 @@ add_library(fmt::fmt-header-only ALIAS fmt-header-only)
 target_include_directories(fmt-header-only SYSTEM INTERFACE "${CMAKE_SOURCE_DIR}/vendor/fmt/include")
 target_compile_definitions(fmt-header-only INTERFACE FMT_HEADER_ONLY=1)
 
-add_library(sqlite3 STATIC vendor/sqlite/sqlite3.c)
+add_library(sqlite3 STATIC vendor/sqlite/sqlite3.c vendor/sqlite/qrf.c)
 target_include_directories(sqlite3 SYSTEM PUBLIC "${CMAKE_SOURCE_DIR}/vendor/sqlite")
 target_link_libraries(sqlite3 PRIVATE Threads::Threads ${CMAKE_DL_LIBS})
 if(UNIX AND NOT APPLE)
