@@ -24,6 +24,7 @@
 #include <utility>
 #include <vector>
 
+#include "apb_sqlite_ext/apb_ext.h"
 #include "ingest.hpp"
 #include "log.hpp"
 #include "tui/cmd.hpp"
@@ -170,6 +171,12 @@ int main (int argc, char** argv)
         "Could not enable sqlite3 memory reporting. Memory "
         "stats will be invalid"
     );
+  }
+  if (const auto rc = sqlite3_auto_extension (
+          reinterpret_cast<void (*)()> (sqlite3_apbext_init)
+      );
+      rc != SQLITE_OK) {
+    apb_log::log_push ("Could not register apbext sqlite3 extension");
   }
 
   sqlite3* conn = nullptr;

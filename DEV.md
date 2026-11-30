@@ -90,8 +90,8 @@ Dependencies will be properly credited in the README in future.
 
 | Dependency | Version | Found via |
 |---|---|---|
-| sqlite3 | ≥3.38 | system, `pkg-config` |
 | htslib | ≥1.17 | system, `pkg-config` (or `-DHTSLIB_INCLUDE_DIR`/`-DHTSLIB_LIBRARY`) |
+| sqlite3 | 3.54.1 | Vendored |
 | termbox2 | 605398fa | Vendored |
 | fmt | v12.2.0 | Vendored |
 | doctest | v2.5.3 | Vendored |

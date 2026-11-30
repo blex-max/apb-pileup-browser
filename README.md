@@ -20,7 +20,7 @@ The TUI is tailored to exploratory viewing and pattern hunting at loci; the sear
 
 The TUI is split into two major regions. At the top you have the read viewer, made up of an alignment pane on the left and a table pane of per-read data on the right. Information about the pileup locus is displayed at the top left of the read viewer. At the bottom you have a command prompt at which you can enter commands to query the reads and control the display. Commands are typed at the command prompt `>`, and return messages are displayed below at the double chevron `»`. Queries are displayed at the top right of the prompt (`WHERE`), including the count of reads matching the query.  
 
-In the alignment pane, `=` matches the reference, `x` is a deletion, and a ring over a base marks an insertion, displayed beneath at `^`. Soft clips are shown in brackets like `(ACTG)`, and hard clips as `h(length)`.
+In the alignment pane, `=` matches the reference, `.` is a deletion, and a ring over a base marks an insertion, displayed beneath at `^`. Soft clips are shown in brackets like `(ACTG)`, and hard clips as `h(length)`.
 
 The display is configurable: many additional columns may be viewed in the table, the alignment pane can display qualities in a number of ways, masking with `=` can be turned on and off, etc. The browser is navigated by simple keybindings, and there is extensive and clear documentation available in the manual.  
 
@@ -46,10 +46,9 @@ Requires:
 - a C++23 compiler (gcc ≥ 12 and clang ≥ 21 are both known to work)
 - CMake ≥ 3.22
 - `pkg-config`
-- `sqlite3` ≥ 3.38
 - `htslib` ≥ 1.17
 
-`sqlite3` and `htslib` need to be discoverable via `pkg-config`. If htslib isn't packaged that way on your system, you can point the build
+`htslib` needs to be discoverable via `pkg-config`. If it isn't packaged that way on your system, you can point the build
 process at it directly with `-DHTSLIB_INCLUDE_DIR` and `-DHTSLIB_LIBRARY`. All other dependencies for the main binary are vendored with the
 source.
 

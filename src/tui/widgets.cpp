@@ -813,10 +813,7 @@ static e2::Delta seq1 (
       for (size_t i = skipOffscreenBases;
            i < opSz && writeHead.x < fa.writeLimits.x;
            ++i, ++writeHead.x) {
-        set (writeHead, 'x', {.fg = TB_UNDERLINE});
-        // if (drawQualTrack) {
-        //   set (writeHead + e2::dY (trackYOffsetQual), 'x');
-        // }
+        set (writeHead, '.');
       }
       iGc += opSz;
     }

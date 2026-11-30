@@ -7,7 +7,6 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         pkg-config \
         git \
         ca-certificates \
-        libsqlite3-dev \
         libhts-dev \
     && rm -rf /var/lib/apt/lists/*
 
@@ -23,7 +22,6 @@ RUN cmake -S . -B build \
 FROM debian:trixie-slim
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
-        libsqlite3-0 \
         libhts3 \
     && rm -rf /var/lib/apt/lists/*
 

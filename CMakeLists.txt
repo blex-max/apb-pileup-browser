@@ -1,7 +1,7 @@
 cmake_minimum_required (VERSION 3.22)
 
 project(apb
-  LANGUAGES CXX
+  LANGUAGES C CXX
   VERSION 0.6.0
 )
 
@@ -29,10 +29,7 @@ set(HTSLIB_INCLUDE_DIR "" CACHE PATH "Path to directory that contains htslib/hts
 set(HTSLIB_LIBRARY "" CACHE FILEPATH "Absolute path to libhts.{so,dylib,a}")
 
 find_package(PkgConfig REQUIRED)
-# >=3.38: reads.tags relies on the built-in json_valid() (JSON support was
-# folded into core sqlite3 in 3.38; before that it required the JSON1
-# extension to be compiled in separately).
-pkg_check_modules(DEPS REQUIRED IMPORTED_TARGET sqlite3>=3.38)
+find_package(Threads REQUIRED)
 
 add_library(doctest INTERFACE)
 target_include_directories(doctest SYSTEM INTERFACE "${CMAKE_SOURCE_DIR}/vendor/doctest")
@@ -44,6 +41,13 @@ add_library(fmt-header-only INTERFACE)
 add_library(fmt::fmt-header-only ALIAS fmt-header-only)
 target_include_directories(fmt-header-only SYSTEM INTERFACE "${CMAKE_SOURCE_DIR}/vendor/fmt/include")
 target_compile_definitions(fmt-header-only INTERFACE FMT_HEADER_ONLY=1)
+
+add_library(sqlite3 STATIC vendor/sqlite/sqlite3.c)
+target_include_directories(sqlite3 SYSTEM PUBLIC "${CMAKE_SOURCE_DIR}/vendor/sqlite")
+target_link_libraries(sqlite3 PRIVATE Threads::Threads ${CMAKE_DL_LIBS})
+if(UNIX AND NOT APPLE)
+  target_link_libraries(sqlite3 PRIVATE m)
+endif()
 
 set(HTSLIB_TARGET "")
 if(HTSLIB_INCLUDE_DIR AND HTSLIB_LIBRARY)
@@ -124,14 +128,27 @@ target_link_libraries(apb
   termbox2
   fmt::fmt-header-only
   ${HTSLIB_TARGET}
-  PkgConfig::DEPS
+  sqlite3
+  apbext_static
 )
 
 # sqlite3 loadable extension; lib name must match its sqlite3_<name>_init
-add_library(apbext SHARED src/apb_sqlite_ext/apb_ext.c)
+add_library(apbext SHARED
+  src/apb_sqlite_ext/apb_ext.c
+  src/apb_sqlite_ext/apb_ext_core.c
+)
 set_target_properties(apbext PROPERTIES C_STANDARD 17 C_STANDARD_REQUIRED ON)
 # headers only: API arrives via the init pointer, so don't link sqlite3
-target_include_directories(apbext PRIVATE ${DEPS_INCLUDE_DIRS})
+target_include_directories(apbext PRIVATE "${CMAKE_SOURCE_DIR}/vendor/sqlite")
+target_link_libraries(apbext PRIVATE ${HTSLIB_TARGET})
+
+add_library(apbext_static STATIC
+  src/apb_sqlite_ext/apb_ext.c
+  src/apb_sqlite_ext/apb_ext_core.c
+)
+set_target_properties(apbext_static PROPERTIES C_STANDARD 17 C_STANDARD_REQUIRED ON)
+target_compile_definitions(apbext_static PRIVATE SQLITE_CORE)
+target_link_libraries(apbext_static PRIVATE sqlite3 ${HTSLIB_TARGET})
 
 # Tests are co-located with the code they test and compiled out of apb.
 # Any source containing tests must be listed here.
@@ -140,6 +157,8 @@ if(APB_BUILD_TESTS)
   add_executable(apb-tests
     tests/test.cpp
     tests/fixtures.cpp
+    src/apb_sqlite_ext/apb_ext_core.c
+    src/apb_sqlite_ext/apb_ext_core_test.cpp
     src/apb_db/apb_db_helpers.cpp
     src/tui/describe.cpp
     src/apb_db/apb_db_transform_hts.cpp
@@ -162,7 +181,7 @@ if(APB_BUILD_TESTS)
     termbox2
     fmt::fmt-header-only
     ${HTSLIB_TARGET}
-    PkgConfig::DEPS
+    sqlite3
   )
 
   add_custom_command(
