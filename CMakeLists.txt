@@ -87,7 +87,6 @@ add_executable(apb
   src/tui/log.cpp
   src/utility/abort_fatal.cpp
   src/apb_db/apb_db_core.cpp
-  src/apb_db/apb_db_helpers.cpp
   src/tui/describe.cpp
   src/apb_db/apb_db_transform_hts.cpp
   src/tui/tb2_impl.cpp
@@ -101,7 +100,7 @@ add_executable(apb
   src/tui/state.cpp
   src/tui/widgets.cpp
   src/tui/ingest.cpp
-  src/tui/main.cpp
+  src/main.cpp
 )
 target_compile_definitions(apb PRIVATE ${APB_COMPILE_DEFINITIONS} DOCTEST_CONFIG_DISABLE)
 target_compile_options(apb
@@ -159,7 +158,6 @@ if(APB_BUILD_TESTS)
     tests/fixtures.cpp
     src/apb_sqlite_ext/apb_ext_core.c
     src/apb_sqlite_ext/apb_ext_core_test.cpp
-    src/apb_db/apb_db_helpers.cpp
     src/tui/describe.cpp
     src/apb_db/apb_db_transform_hts.cpp
     src/apb_db/apb_db_core.cpp
@@ -174,6 +172,7 @@ if(APB_BUILD_TESTS)
     src/utility/abort_fatal.cpp
   )
   target_compile_definitions(apb-tests PRIVATE ${APB_COMPILE_DEFINITIONS})
+  target_compile_options(apb-tests PRIVATE -Wno-c99-designator)
   target_include_directories(apb-tests PRIVATE src tests)
   target_link_libraries(apb-tests
     PRIVATE

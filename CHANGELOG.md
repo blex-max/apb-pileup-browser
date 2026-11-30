@@ -1,5 +1,14 @@
 # CHANGELOG
 
+## Unreleased
+
+- The CLI is now modal. `apb view ALN... LOCUS` opens the TUI (previously `apb LOCUS ALN...`; LOCUS now follows the alignment files). The new `apb query ALN... LOCUS QUERY` runs a single SQL query against the reads and prints the results to stdout as a table, or as JSON (one object per row) with `--json`. `--wrap` wraps table columns to the terminal width.
+- `--demo` is an option of either mode: `apb view --demo`, `apb query --demo QUERY`.
+- `--manual` is also accepted after a mode, e.g. `apb view --manual`. For now it prints the full manual.
+- `--` ends option parsing, e.g. before a QUERY that begins with an SQL comment.
+- Removed `--dump`, opening a DB (`apb DB`), and the in-TUI `dump` command.
+- deletions are no longer represented with `x`. They are now `.` to conform to traditional expectations.
+
 ## 0.6.0
 
 - DB is now positional: `apb my.db` replaces `apb --db my.db`.

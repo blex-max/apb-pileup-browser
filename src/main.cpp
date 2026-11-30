@@ -2,9 +2,12 @@
 #include <fmt/std.h>
 #include <qrf.h>
 #include <sqlite3.h>
+#include <sys/ioctl.h>
+#include <unistd.h>
 
 #include <algorithm>
 #include <cctype>
+#include <climits>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -16,6 +19,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <utility>
 #include <vector>
 
@@ -62,16 +66,15 @@ options:
 modes:
   view                    browse reads at a locus in the TUI.
   query                   run an SQL query against reads at a
-                          locus, printing results to stdout
-                          as CSV.
+                          locus, printing results to stdout.
 
 view:
-  usage: apb view [options] LOCUS ALN...
+  usage: apb view [options] ALN... LOCUS
          apb view [options] --demo
 
   arguments:
-    LOCUS     genomic locus, e.g. chr1:12345 (1-based).
     ALN...    alignment file/s (sam/bam/cram).
+    LOCUS     genomic locus, e.g. chr1:12345 (1-based).
 
   options:
     -r, --ref FASTA         reference fasta; TUI will display
@@ -91,29 +94,34 @@ view:
                             mask=off,colour=on.
                             See `apb --manual` for a full list
                             of toggle options.
+    --manual                Print the manual for apb view
+                            and exit.
     --demo                  View demo data.
 
 query:
-  usage: apb query [options] QUERY LOCUS ALN...
+  usage: apb query [options] ALN... LOCUS QUERY
          apb query [options] --demo QUERY
-         apb query --schema
 
   arguments:
-    QUERY     SQL query.
-    LOCUS     as for view.
     ALN...    as for view.
+    LOCUS     as for view.
+    QUERY     SQL query.
 
   options:
     -r, --ref FASTA         as for view.
     --no-limit-mem          as for view.
     -0, --zero-based        as for view; results will still
                             show 1-based coordinates.
-    -H, --header            print a header row of column names.
-    --schema                print the tables, columns and apb
-                            functions available to QUERY, and
-                            exit. Invalid with all other
-                            arguments.
+    --json                  print results as JSON, one object
+                            per row.
+    --wrap                  wrap columns to fit the terminal.
+                            Invalid with --json.
+    --manual                Print the manual for apb query
+                            and exit.
     --demo                  Query demo data.
+
+ `--` may be used to indicate end of options and start of
+ positional arguments.
 
  **IMPORTANT**:
   apb displays all coordinate data in
@@ -139,7 +147,7 @@ enum class cli_mode_t : uint8_t { view, query };
 struct cli_args_t {
   cli_mode_t mode = cli_mode_t::view;
 
-  // view, query (not --schema)
+  // view, query
   bool demo = false;
   std::string locus;
   std::vector<std::filesystem::path> alnPaths;
@@ -150,9 +158,9 @@ struct cli_args_t {
   std::optional<std::filesystem::path> keepPath = std::nullopt;
 
   // query
-  bool schema = false;
   std::string query;
-  bool header = false;
+  bool json = false;
+  bool wrap = false;
 
   // all modes
   std::optional<std::filesystem::path> logPath = std::nullopt;
@@ -167,9 +175,8 @@ static std::expected<void, std::string> apply_settings (
     std::string_view list
 );
 static int run_query (
-    sqlite3* conn, const std::string& query, bool header
+    sqlite3* conn, const std::string& query, bool json, bool wrap
 );
-static int print_schema();
 
 
 int main (int argc, char** argv)
@@ -201,10 +208,6 @@ int main (int argc, char** argv)
     // FIXME: this needs to be shown more prominently than a log message.
     // May be very annoying for user. And also shouldn't be possible
     apb_log::log_push ("Could not register apbext sqlite3 extension");
-  }
-
-  if (args.schema) {
-    return print_schema();
   }
 
   sqlite3* conn = nullptr;
@@ -239,7 +242,7 @@ int main (int argc, char** argv)
   case cli_mode_t::view:
     return run_tui (conn);
   case cli_mode_t::query:
-    return run_query (conn, args.query, args.header);
+    return run_query (conn, args.query, args.json, args.wrap);
   }
   APB_UNREACHABLE ("unhandled cli mode", static_cast<int> (args.mode));
 }
@@ -272,8 +275,20 @@ static bool has_statement (sqlite3* conn, const char* sql)
   return false;
 }
 
-// runs QUERY, a single statement, streaming results to stdout as CSV
-static int run_query (sqlite3* conn, const std::string& query, bool header)
+// columns of the terminal on stdout; 0 if not a terminal
+static short terminal_width()
+{
+  winsize ws{};
+  if (ioctl (STDOUT_FILENO, TIOCGWINSZ, &ws) != 0) {
+    return 0;
+  }
+  return static_cast<short> (std::min<int> (ws.ws_col, SHRT_MAX));
+}
+
+// runs QUERY, a single statement, printing results to stdout
+static int run_query (
+    sqlite3* conn, const std::string& query, bool json, bool wrap
+)
 {
   sqlite3_stmt* stmt = nullptr;
   const char* tail = nullptr;
@@ -293,17 +308,21 @@ static int run_query (sqlite3* conn, const std::string& query, bool header)
     return EXIT_FAILURE;
   }
 
-  // QRF_STYLE_Csv forces "\r\n"; this is its setup with "\n"
   sqlite3_qrf_spec spec{};
   spec.iVersion = 2;
-  spec.eStyle = QRF_STYLE_List;
-  spec.eText = QRF_TEXT_Csv;
-  spec.eEsc = QRF_ESC_Off;
-  spec.zColumnSep = const_cast<char*> (",");
-  spec.zRowSep = const_cast<char*> ("\n");
-  spec.zNull = const_cast<char*> ("");
-  spec.bTitles = header ? QRF_Yes : QRF_No;
   spec.xWrite = write_stdout;
+  if (json) {
+    // FIXME: reject duplicate column names; they give duplicate keys
+    spec.eStyle = QRF_STYLE_JObject;
+  }
+  else {
+    // buffers the whole result to size columns
+    spec.eStyle = QRF_STYLE_Column;
+    spec.zNull = const_cast<char*> ("NULL");
+    if (wrap) {
+      spec.nScreenWidth = terminal_width();
+    }
+  }
 
   char* errMsg = nullptr;
   Defer err_cleanup ([&errMsg]() { sqlite3_free (errMsg); });
@@ -315,13 +334,6 @@ static int run_query (sqlite3* conn, const std::string& query, bool header)
     return EXIT_FAILURE;
   }
   return EXIT_SUCCESS;
-}
-
-// FIXME: stub
-static int print_schema()
-{
-  std::cerr << "apb query --schema: not yet implemented" << std::endl;
-  return EXIT_FAILURE;
 }
 
 static std::optional<cli_mode_t> find_mode (std::string_view name)
@@ -366,16 +378,15 @@ verify_aln_paths (std::span<const std::string> userPaths)
           fmt::format ("Path {} resolves to a directory", thisUserPath)
       );
     }
-    const auto dupe = std::ranges::find (alnAbsPaths, thisAbsPath);
-    if (dupe != alnAbsPaths.end()) {
-      const auto dupeIdx =
-          static_cast<size_t> (std::distance (alnAbsPaths.begin(), dupe));
-      return std::unexpected (
-          fmt::format (
-              "Input paths {}, {} resolve to the same file! ({})",
-              alnUserPaths[dupeIdx], thisUserPath, thisAbsPath
-          )
-      );
+    for (size_t j = 0; j < alnAbsPaths.size(); ++j) {
+      if (alnAbsPaths[j] == thisAbsPath) {
+        return std::unexpected (
+            fmt::format (
+                "Input paths {}, {} resolve to the same file! ({})",
+                alnUserPaths[j], thisUserPath, thisAbsPath
+            )
+        );
+      }
     }
     alnUserPaths.emplace_back (thisUserPath);
     alnAbsPaths.emplace_back (thisAbsPath);
@@ -398,10 +409,9 @@ static std::expected<cli_args_t, std::string> parse_args (
   std::optional<cli_mode_t> mode;
   std::vector<std::string> posArgV;
   // mode options seen, by name, for validation once mode is known
-  std::optional<std::string_view>
-      inputOpt;  // invalid with --demo/--schema
+  std::optional<std::string_view> inputOpt;  // invalid with --demo
   std::optional<std::string_view> viewOpt;
-  std::optional<std::string_view> queryOpt;  // other than --schema
+  std::optional<std::string_view> queryOpt;
 
   if (argc < 2) {
     return std::unexpected (std::string{cliHelp});
@@ -417,10 +427,19 @@ static std::expected<cli_args_t, std::string> parse_args (
     (_out) = argv[++i];                                                  \
   } while (false)
 
+  // after `--`, all arguments are positional, e.g. a QUERY starting "--"
+  bool optsEnded = false;
   for (int i = 1; i < argc; ++i) {
     const std::string_view arg = argv[i];
 
-    if (!arg.starts_with ("-")) {
+    if (arg == "--" && !optsEnded) {
+      if (!mode) {
+        return usage_error ("-- is only valid after MODE");
+      }
+      optsEnded = true;
+      continue;
+    }
+    if (optsEnded || !arg.starts_with ("-")) {
       if (!mode) {
         mode = find_mode (arg);
         if (!mode) {
@@ -454,6 +473,14 @@ static std::expected<cli_args_t, std::string> parse_args (
       std::exit (EXIT_SUCCESS);
     }
     else if (arg == "--manual") {
+      if (mode) {
+        // FIXME: stub; print only the mode's part of the manual.
+        // The query manual should give examples, e.g. GROUP BY an RG
+        // tag and counting some property per group.
+        std::cerr << "Note: manuals for apb MODE are not yet written; "
+                     "printing the full manual."
+                  << std::endl;
+      }
       std::cout << get_manual();
       std::exit (EXIT_SUCCESS);
     }
@@ -500,12 +527,13 @@ static std::expected<cli_args_t, std::string> parse_args (
     }
 
     /* query */
-    else if (arg == "-H" || arg == "--header") {
-      argsOut.header = true;
+    else if (arg == "--json") {
+      argsOut.json = true;
       queryOpt = arg;
     }
-    else if (arg == "--schema") {
-      argsOut.schema = true;
+    else if (arg == "--wrap") {
+      argsOut.wrap = true;
+      queryOpt = arg;
     }
 
     else {
@@ -524,31 +552,24 @@ static std::expected<cli_args_t, std::string> parse_args (
         fmt::format ("{} is only valid in view mode", *viewOpt)
     );
   }
-  if (*mode != cli_mode_t::query && (queryOpt || argsOut.schema)) {
+  if (*mode != cli_mode_t::query && queryOpt) {
     return usage_error (
-        fmt::format (
-            "{} is only valid in query mode",
-            queryOpt.value_or ("--schema")
-        )
+        fmt::format ("{} is only valid in query mode", *queryOpt)
     );
   }
-
-  if (argsOut.schema) {
-    if (!posArgV.empty() || argsOut.demo || argsOut.keepPath || inputOpt ||
-        queryOpt) {
-      return usage_error ("--schema takes no other arguments");
-    }
-    return argsOut;
+  if (argsOut.json && argsOut.wrap) {
+    return usage_error ("--wrap is not valid with --json");
   }
 
-  // QUERY precedes inputs
+  // ALN... LOCUS [QUERY]. Locus after files as in samtools/tabix, and
+  // nearer the end of the line, as it changes more often than the files.
   std::span<const std::string> inputArgs{posArgV};
   if (*mode == cli_mode_t::query) {
     if (inputArgs.empty()) {
       return usage_error ("expected QUERY");
     }
-    argsOut.query = inputArgs.front();
-    inputArgs = inputArgs.subspan (1);
+    argsOut.query = inputArgs.back();
+    inputArgs = inputArgs.first (inputArgs.size() - 1);
   }
 
   if (argsOut.demo) {
@@ -558,21 +579,35 @@ static std::expected<cli_args_t, std::string> parse_args (
       );
     }
     if (!inputArgs.empty()) {
-      return usage_error ("LOCUS ALN... are not valid with --demo");
+      return usage_error ("ALN... LOCUS are not valid with --demo");
     }
     return argsOut;
   }
 
   if (inputArgs.size() < 2) {
-    return usage_error ("expected LOCUS ALN... (or --demo)");
+    return usage_error (
+        *mode == cli_mode_t::query
+            ? "expected ALN... LOCUS QUERY (or --demo QUERY)"
+            : "expected ALN... LOCUS (or --demo)"
+    );
   }
   if (inputArgs.size() - 1 > MAX_ALNS) {
     return usage_error (
         "apb takes a maximum of " STR (MAX_ALNS) " alignments"
     );
   }
-  argsOut.locus = inputArgs.front();
-  auto alnRet = verify_aln_paths (inputArgs.subspan (1));
+  argsOut.locus = inputArgs.back();
+  // a missing LOCUS or QUERY leaves an ALN in LOCUS
+  if (std::error_code ec; std::filesystem::exists (argsOut.locus, ec)) {
+    return std::unexpected (
+        fmt::format (
+            "LOCUS \"{}\" is an existing file; did you forget {}?",
+            argsOut.locus,
+            *mode == cli_mode_t::query ? "LOCUS or QUERY" : "LOCUS"
+        )
+    );
+  }
+  auto alnRet = verify_aln_paths (inputArgs.first (inputArgs.size() - 1));
   if (!alnRet) {
     return std::unexpected (alnRet.error());
   }
@@ -584,9 +619,16 @@ static std::expected<cli_args_t, std::string> parse_args (
 // case-insensitive, ASCII only
 static bool iequals (std::string_view a, std::string_view b)
 {
-  return std::ranges::equal (a, b, [] (unsigned char x, unsigned char y) {
-    return std::tolower (x) == std::tolower (y);
-  });
+  if (a.size() != b.size()) {
+    return false;
+  }
+  for (size_t i = 0; i < a.size(); ++i) {
+    if (std::tolower (static_cast<unsigned char> (a[i])) !=
+        std::tolower (static_cast<unsigned char> (b[i]))) {
+      return false;
+    }
+  }
+  return true;
 }
 
 // sets the display toggles from LIST, OPTION=on|off,...

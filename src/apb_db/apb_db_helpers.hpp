@@ -4,10 +4,6 @@
 
 #include <cstdint>
 
-// Returns SQLITE_OK on success, sqlite err code on failure.
-[[nodiscard]] int apb_copy_db (sqlite3* connSrc, sqlite3* connDest);
-
-
 // enum corresponds to sqlite3 fundamental
 // datatype integer codes
 struct apb_col_type_t {

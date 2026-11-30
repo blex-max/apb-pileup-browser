@@ -24,9 +24,8 @@ inline constexpr std::string_view sqlSetFK = R"sql(
 PRAGMA foreign_keys = ON;
 )sql";
 
-// CHECKs repeated in apb_validate_db, as a read-only
-// connection skips them, and in the TUI's
-// PileupMetadata::valid(); keep all in sync
+// CHECKs repeated in the TUI's PileupMetadata::valid();
+// keep both in sync
 inline constexpr std::string_view sqlCreateLocusTable =
     R"sql(
 CREATE TABLE locus_metadata (

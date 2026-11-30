@@ -20,41 +20,6 @@
 // Create the apb schema on an open db connection
 [[nodiscard]] int apb_create_schema (sqlite3* conn);
 
-struct apb_verify_result_t {
-  enum codes_t : uint8_t {
-    success,
-    versionUnset,
-    verMismatch,
-    fkNotEnabled,
-    schemaMismatch
-  };
-  codes_t code;
-  int version = -1;
-};
-// verify a db has the expected schema for use with apb.
-[[nodiscard]] std::expected<apb_verify_result_t, int> apb_verify_schema (
-    sqlite3* conn
-);
-
-// verify that the content of an apb db is well formed:
-// schema constraints, foreign keys, and metadata present
-// and consistent with records.
-struct apb_validate_result_t {
-  enum codes_t : uint8_t {
-    success,
-    failedIntegrityCheck,
-    failedForeignKeyCheck,
-    missingLocus,
-    metadataMismatch,  // metadata invalid or contradicts records; see problems
-    recordMismatch  // records contradict their CIGAR or the span; see problems
-  };
-  codes_t code;
-  std::optional<std::string> problems = std::nullopt;
-};
-[[nodiscard]] std::expected<apb_validate_result_t, int> apb_validate_db (
-    sqlite3* conn
-);
-
 // insert a record source, e.g. an alignment file, into db.
 // Returns its id, for apb_insert_records.
 // On failure returns sqlite3 integer status code

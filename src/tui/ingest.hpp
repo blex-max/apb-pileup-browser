@@ -27,11 +27,6 @@ using conn_or_failmsg_t = std::expected<sqlite3*, std::string>;
     std::optional<size_t> loadLimitDepth
 );
 
-// opens the db at dbInputPath directly, read-only
-[[nodiscard]] conn_or_failmsg_t ingest_db (
-    const std::filesystem::path& dbInputPath
-);
-
 [[nodiscard]] conn_or_failmsg_t ingest_demo (
     const std::optional<std::filesystem::path>& dbOutPath
 );

@@ -9,17 +9,13 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
-#include <filesystem>
 #include <span>
 #include <string>
 #include <string_view>
-#include <system_error>
 #include <unordered_set>
 #include <utility>
 #include <vector>
 
-#include "apb_db/apb_db_helpers.hpp"
-#include "describe.hpp"
 #include "helpblocks.hpp"
 #include "log.hpp"
 #include "query.hpp"
@@ -527,65 +523,6 @@ static constexpr Cmd toggleCmd{
     }
 };
 
-static constexpr auto dumpNames =
-    std::to_array<std::string_view> ({"dump"});
-static constexpr auto dumpDesc = std::to_array<std::string_view> (
-    {"Write the pileup database to an sqlite3 dump file."}
-);
-static constexpr Cmd dumpCmd{
-    dumpNames, "<path>", dumpDesc,
-    [] (std::string_view args) -> CmdResult {
-      const auto tokens = cmd_split_whitespace (args);
-      if (tokens.size() != 1) {
-        return {
-            false, CMD_FMT_MISUSE ("takes a single argument", dumpCmd)
-        };
-      }
-
-      const std::filesystem::path path{tokens[0]};
-      if (std::error_code ec; std::filesystem::exists (
-              std::filesystem::symlink_status (path, ec)
-          )) {
-        return {
-            false,
-            fmt::format (
-                "{} already exists; refusing to overwrite", path.string()
-            )
-        };
-      }
-
-      sqlite3* o_dest = nullptr;
-      bool success = false;
-      Defer dest_cleanup ([&]() {
-        sqlite3_close_v2 (o_dest);
-        if (!success) {
-          std::error_code ec;  // best effort
-          std::filesystem::remove (path, ec);
-        }
-      });
-      if (const auto rc = sqlite3_open (path.c_str(), &o_dest);
-          rc != SQLITE_OK) {
-        return {
-            false, apb_describe_sqlite_failure (
-                       "Failed to dump database to disk", rc,
-                       sqlite3_errmsg (o_dest)
-                   )
-        };
-      }
-      // dest errmsg is unreliable once the copy has finished
-      if (const auto rc = apb_copy_db (g_db::conn, o_dest);
-          rc != SQLITE_OK) {
-        return {
-            false, apb_describe_sqlite_failure (
-                       "Failed to dump database to disk", rc, std::nullopt
-                   )
-        };
-      }
-      success = true;
-      return {true, fmt::format ("Dumped database to {}", path.string())};
-    }
-};
-
 enum HelpTopic : uint8_t { topicNav, topicCmd, topicCol, topicCount };
 static constexpr std::array<std::string_view, HelpTopic::topicCount>
     helpTopicNames{{
@@ -670,7 +607,6 @@ static constexpr std::span<const Cmd* const> get_cmd_registry()
       &clearCmd,
       &colCmd,
       &toggleCmd,
-      &dumpCmd,
   });
   return registry;
 }

@@ -5,6 +5,7 @@ APB ONLINE MANUAL: https://blex-max.github.io/apb-pileup-browser/
 `apb` is a terminal genome browser and read searcher.  
 
 The TUI is tailored to exploratory viewing and pattern hunting at loci; the search syntax enables querying the loci to answer questions from very simple to highly complex.
+The same queries can be run without the TUI via `apb query`, which prints the results as a table or as JSON.
 
 **Advantages:**
 - Complete display of alignment features, including insertions, deletions and soft clips.
@@ -61,13 +62,20 @@ The compiled binary can be found at `build/apb`.
 
 ## Usage 
 
+apb has two modes:
+
+```sh
+apb view a.bam b.bam chr1:12345            # browse the reads in the TUI
+apb query a.bam b.bam chr1:12345 "SELECT base, count(*) FROM reads GROUP BY base"
+```
+
 For CLI/TUI usage, command syntax, and query examples, you can generate a manual specific to your version with `apb --manual > MANUAL.md`
 (Check `apb --help` for exact instructions for manual generation).
 
 You may also read the copy of [MANUAL.md](MANUAL.md) shipped with the repository without building,
 but note that it may not exactly correspond to your version of the tool!
 
-If you are new to the tool, it is strongly recommend that you read the manual and try `apb --demo`. The manual is short and it's easy to miss some of the most powerful features otherwise!
+If you are new to the tool, it is strongly recommend that you read the manual and try `apb view --demo`. The manual is short and it's easy to miss some of the most powerful features otherwise!
 
 ## Development Roadmap
 
@@ -79,10 +87,8 @@ General suggestions regarding improvements to commands and navigation are also a
 - Allow display of arbitrary user columns in the table pane, including display of SAM tags.
 - Advanced motif and cigar searching extensions to the query parser.
 - Useful shorthands for common query operations, like subsetting the view to only reads which are in proper pairs.
-- Headless querying at the CLI, returning CSV results. This would allow use of apb programatically.
 - Bindings to scripting languages such as `Python` and `R` to enable querying via scripts.
 - Display of reads aligned to adjacent bases at the specified locus.
-- Accept arbitrary sqlite databases at the command line as long as they minimally conform to `apb`'s expectations.
 - Multi-language Unicode support
 
 ### Speculative Features
