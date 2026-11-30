@@ -28,9 +28,8 @@ void handle_event (const tb_event* ev)
   apb_log::log_push (
       fmt::format (
           "Recieved event: .type: {}, .key: {}, .ch: {}, .mod: {}, .w: "
-          "{}, .h: {}\n\tinput buffer: {}",
-          ev->type, ev->key, ev->ch, ev->mod, ev->w, ev->h,
-          apb_read_tb2_global_in()
+          "{}, .h: {}",
+          ev->type, ev->key, ev->ch, ev->mod, ev->w, ev->h
       )
   );
 
@@ -296,14 +295,20 @@ void handle_event (const tb_event* ev)
       auto& lnOff = g_overlay::contentLnOffset;
       const auto contentLines =
           static_cast<int> (g_overlay::content.size());
-      auto maxScroll =
-          std::max (0, contentLines - height (g_overlay::contentBox));
+      const auto pageLines = height (g_overlay::contentBox);
+      auto maxScroll = std::max (0, contentLines - pageLines);
       switch (ev->key) {
       case TB_KEY_ARROW_DOWN:
         lnOff = std::min (maxScroll, lnOff + 1);
         return;
       case TB_KEY_ARROW_UP:
         lnOff = std::max (0, lnOff - 1);
+        return;
+      case TB_KEY_PGDN:
+        lnOff = std::min (maxScroll, lnOff + pageLines);
+        return;
+      case TB_KEY_PGUP:
+        lnOff = std::max (0, lnOff - pageLines);
         return;
       default:
         return;

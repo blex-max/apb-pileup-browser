@@ -14,12 +14,13 @@
 #include "apb_db/apb_db_core.hpp"
 
 
-struct transform_p1_err_t {
+struct transform_err_t {
   enum code_t : uint8_t { aux_parse_fail };
   code_t code;
-  bam1_t* b;  // pointer to offending record
+  const bam1_t* b;  // pointer to offending record
 };
-// transform htslib pileup records into apb input type
+
+// transform htslib pileup records into apb_row1_t
 // for insertion into apb database.
 // Returns a count of records transformed, indicating
 // the number of records transformed from the input span
@@ -29,21 +30,18 @@ struct transform_p1_err_t {
 // to the offending bam1_t and the reason for failure
 // (currently, the only expected failure mode is in
 // aux parsing).
-// NOTE: each written output element is reset to
-// default before being filled.
-[[nodiscard]] std::expected<size_t, transform_p1_err_t>
+// each output element is reset to
+// defaults before being filled.
+[[nodiscard]] std::expected<size_t, transform_err_t>
 apb_transform_pileup1 (
-    std::span<const bam_pileup1_t> plpIn,
-    std::span<apb_input_record1_t> recordsOut,
+    std::span<const bam_pileup1_t> plpIn, std::span<apb_row1_t> recordsOut,
     const std::function<const char*(int)>& mtid2name
 );
 
-
-// TODO:
-// [[nodiscard]] std::expected<size_t, transform_b1_err_t>
-// apb_transform_bam1 (
-//     std::span<const bam1_t*> bam1In,
-//     std::span<apb_input_record1_t> recordsOut,
-//     int64_t locusPos_0ho,
-//     const std::function<const char*(int)>& mtid2name
-// );
+// as apb_transform_pileup1, for bam records, e.g. reads
+// around a locus. Pileup fields are derived for reads
+// aligned to locusPos_0ho; plp is nullopt for the rest.
+[[nodiscard]] std::expected<size_t, transform_err_t> apb_transform_bam1 (
+    std::span<const bam1_t* const> samIn, std::span<apb_row1_t> recordsOut,
+    const std::function<const char*(int)>& mtid2name, int64_t locusPos_0ho
+);

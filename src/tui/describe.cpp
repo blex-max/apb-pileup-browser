@@ -2,8 +2,6 @@
 
 #include <sqlite3.h>
 
-// FIXME: presumes too much. Not broadly useful.
-// Reconsider, or remove from generic
 std::string apb_describe_sqlite_failure (
     std::string_view what, int rc, std::optional<std::string_view> conn_msg
 )
@@ -35,6 +33,13 @@ std::string apb_describe_sqlite_failure (
     return out;
   case SQLITE_NOMEM:
     out += ": out of memory. Were you trying to load a very large pileup?";
+    return out;
+  case SQLITE_CONSTRAINT:
+    out += ": a record failed apb's data checks (";
+    out += conn_msg.value_or (sqlite3_errstr (rc));
+    out +=
+        "). The input may be malformed or corrupt; if you believe it is "
+        "valid, please report this failure to the maintainer.";
     return out;
   default:
     out += ", reporting code ";

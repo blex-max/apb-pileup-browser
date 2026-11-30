@@ -19,7 +19,7 @@
 #include <vector>
 
 #include "apb_db/apb_db_helpers.hpp"
-#include "generic/describe.hpp"
+#include "describe.hpp"
 #include "helpblocks.hpp"
 #include "log.hpp"
 #include "query.hpp"
@@ -159,8 +159,6 @@ std::vector<std::string> build_cmd_ref_table()
   } while (false)
 
 // --- COMMANDS --- //
-// clang-format off
-
 // NOTE: names[0] is the canonical name, the rest are aliases
 // NOTE: usage text roughly follows docopt
 
@@ -169,8 +167,7 @@ static constexpr auto quitNames =
 static constexpr auto quitDesc =
     std::to_array<std::string_view> ({"Exit apb."});
 static constexpr Cmd quitCmd{
-    quitNames, "", quitDesc,
-    [] (std::string_view args) -> CmdResult {
+    quitNames, "", quitDesc, [] (std::string_view args) -> CmdResult {
       CMD_ARGS_EMPTY_OR_FAIL (args, quitCmd);
       tui_state::run = false;
       return {true, CMD_GENERIC_SUCCESS};
@@ -189,7 +186,9 @@ static constexpr Cmd colCmd{
     [] (std::string_view args) -> CmdResult {
       const auto tokens = cmd_split_whitespace (args);
       if (tokens.size() < 1) {
-        return {false, CMD_FMT_MISUSE("takes one or more arguments", colCmd)};
+        return {
+            false, CMD_FMT_MISUSE ("takes one or more arguments", colCmd)
+        };
       }
 
       // check dups
@@ -201,10 +200,14 @@ static constexpr Cmd colCmd{
         }
       }
       if (!dups.empty()) {
-        return {false, CMD_FMT_MISUSE (
-            fmt::format ("duplicated arg/s {}", fmt::join (dups, ", ")),
-            colCmd
-        )};
+        return {
+            false, CMD_FMT_MISUSE (
+                       fmt::format (
+                           "duplicated arg/s {}", fmt::join (dups, ", ")
+                       ),
+                       colCmd
+                   )
+        };
       }
 
       auto& tableCols = g_ui::tableCols;
@@ -226,13 +229,15 @@ static constexpr Cmd colCmd{
           }
         }
         if (!tokMatch) {
-          return {false, CMD_FMT_FAIL (
-              fmt::format (
-                  "Column \"{}\" not known or "
-                  "unavailable for display",
-                  tok
-              )
-          )};
+          return {
+              false, CMD_FMT_FAIL (
+                         fmt::format (
+                             "Column \"{}\" not known or "
+                             "unavailable for display",
+                             tok
+                         )
+                     )
+          };
         }
       }
 
@@ -264,7 +269,7 @@ static constexpr auto whereDesc = std::to_array<std::string_view> ({
 static constexpr Cmd whereCmd{
     whereNames, "[condition]", whereDesc,
     [] (std::string_view args) -> CmdResult {
-      CMD_CLEAN_SQL(args, whereCmd);
+      CMD_CLEAN_SQL (args, whereCmd);
       // copy in case sql compile fails
       auto query = g_db::userQuery;
       query.where.clear();
@@ -280,7 +285,7 @@ static constexpr Cmd whereCmd{
         }
       }
 
-      CMD_TRY_APPLY_QUERY(query, args, CMD_GENERIC_SUCCESS);
+      CMD_TRY_APPLY_QUERY (query, args, CMD_GENERIC_SUCCESS);
     }
 };
 
@@ -296,11 +301,11 @@ static constexpr auto orderDesc = std::to_array<std::string_view> ({
 static constexpr Cmd orderCmd{
     orderNames, "[condition]", orderDesc,
     [] (std::string_view args) -> CmdResult {
-      CMD_CLEAN_SQL(args, orderCmd);
+      CMD_CLEAN_SQL (args, orderCmd);
       auto query = g_db::userQuery;
       query.orderBy = args;
 
-      CMD_TRY_APPLY_QUERY(query, args, CMD_GENERIC_SUCCESS);
+      CMD_TRY_APPLY_QUERY (query, args, CMD_GENERIC_SUCCESS);
     }
 };
 
@@ -313,21 +318,21 @@ static constexpr auto countDesc = std::to_array<std::string_view> ({
 static constexpr Cmd countCmd{
     countNames, "<condition>", countDesc,
     [] (std::string_view args) -> CmdResult {
-      CMD_CLEAN_SQL(args, countCmd);
+      CMD_CLEAN_SQL (args, countCmd);
       if (args.empty()) {
-        return {false, CMD_FMT_MISUSE (
-            "no condition given", countCmd
-        )};
+        return {false, CMD_FMT_MISUSE ("no condition given", countCmd)};
       }
       auto query = g_db::userQuery;
       const auto curWhere = query.where;
 
       std::string sqlCountQuery{"SELECT COUNT(*) FROM reads WHERE "};
       if (!curWhere.empty()) {
-        sqlCountQuery.append (fmt::format("({}) AND ({});", curWhere, args));
+        sqlCountQuery.append (
+            fmt::format ("({}) AND ({});", curWhere, args)
+        );
       }
       else {
-        sqlCountQuery.append(fmt::format("{};", args));
+        sqlCountQuery.append (fmt::format ("{};", args));
       }
 
       // only the new args can be at fault; the rest already compiled
@@ -358,27 +363,31 @@ static constexpr Cmd countCmd{
       else {
         msg.append (fmt::format (" / {}: ", curWhere));
       }
-      msg.append (fmt::format ("{}/{} reads", sqlite3_column_int64 (o_stmt, 0), g_db::nQueryRows));
+      msg.append (
+          fmt::format (
+              "{}/{} reads", sqlite3_column_int64 (o_stmt, 0),
+              g_db::nQueryRows
+          )
+      );
       return {true, msg};
     }
 };
 
 static constexpr auto countAllNames =
     std::to_array<std::string_view> ({"count all", "cta"});
-static constexpr auto countAllDesc = std::to_array<std::string_view> ({
-    "Count all reads matching <condition>"
-});
+static constexpr auto countAllDesc = std::to_array<std::string_view> (
+    {"Count all reads matching <condition>"}
+);
 static constexpr Cmd countAllCmd{
     countAllNames, "<condition>", countAllDesc,
     [] (std::string_view args) -> CmdResult {
-      CMD_CLEAN_SQL(args, countAllCmd);
+      CMD_CLEAN_SQL (args, countAllCmd);
       if (args.empty()) {
-        return {false, CMD_FMT_MISUSE (
-            "no condition given", countAllCmd
-        )};
+        return {false, CMD_FMT_MISUSE ("no condition given", countAllCmd)};
       }
 
-      std::string sqlCountQuery = fmt::format("SELECT COUNT(*) FROM reads WHERE {}\n;", args);
+      std::string sqlCountQuery =
+          fmt::format ("SELECT COUNT(*) FROM reads WHERE {}\n;", args);
 
       // only the new args can be at fault; the rest already compiled
       const auto fail_with_args = [&args]() {
@@ -401,7 +410,12 @@ static constexpr Cmd countAllCmd{
         return {false, fail_with_args()};
       }
 
-      return {true, fmt::format ("{}: {}/{} reads", args, sqlite3_column_int64 (o_stmt, 0), g_db::dbTotalRows)};
+      return {
+          true, fmt::format (
+                    "{}: {}/{} reads", args,
+                    sqlite3_column_int64 (o_stmt, 0), g_db::dbTotalRows
+                )
+      };
     }
 };
 
@@ -412,19 +426,58 @@ static constexpr auto clearDesc = std::to_array<std::string_view> ({
     "both WHERE and ORDER BY.",
 });
 static constexpr Cmd clearCmd{
-    clearNames, "", clearDesc,
-    [] (std::string_view args) -> CmdResult {
+    clearNames, "", clearDesc, [] (std::string_view args) -> CmdResult {
       if (!args.empty()) {
-          return {false, CMD_FMT_MISUSE ("expected no args", clearCmd)};
+        return {false, CMD_FMT_MISUSE ("expected no args", clearCmd)};
       }
 
       auto query = g_db::userQuery;
       query.where.clear();
       query.orderBy.clear();
 
-      CMD_TRY_APPLY_QUERY(query, args, "Reset query");
+      CMD_TRY_APPLY_QUERY (query, args, "Reset query");
     }
 };
+
+std::expected<bool*, std::string> find_toggle (std::string_view name)
+{
+  // US spelling
+  if (name == "color") {
+    name = "colour";
+  }
+  static constexpr std::array<std::pair<std::string_view, bool*>, 8>
+      toggles{{
+          {"quality", &g_ui::drawQualTrack},
+          {"insertion", &g_ui::drawInsTrack},
+          {"anchor", &g_ui::drawAnchor},
+          {"table", &g_ui::drawTable},
+          {"sparkline", &g_ui::drawSparkline},
+          {"clips", &g_ui::drawClips},
+          {"mask", &g_ui::drawMask},
+          {"colour", &g_ui::drawColour},
+      }};
+  // reject ambiguous prefixes, e.g. `c`
+  std::vector<std::string_view> matches;
+  bool* toggle = nullptr;
+  for (const auto& [option, flag] : toggles) {
+    if (option.starts_with (name)) {
+      matches.push_back (option);
+      toggle = flag;
+    }
+  }
+  if (matches.empty()) {
+    return std::unexpected (fmt::format ("Unknown option: \"{}\"", name));
+  }
+  if (matches.size() > 1) {
+    return std::unexpected (
+        fmt::format (
+            "Ambiguous option: \"{}\" ({})", name,
+            fmt::join (matches, ", ")
+        )
+    );
+  }
+  return toggle;
+}
 
 static constexpr auto toggleNames =
     std::to_array<std::string_view> ({"toggle", "tg"});
@@ -434,50 +487,43 @@ static constexpr auto toggleDesc = std::to_array<std::string_view> ({
     "             alignment pane.",
     "- insertion: read insertion track in",
     "             alignment pane.",
+    "- anchor:    ring over the base before",
+    "             each insertion.",
     "- table:     table pane.",
     "- sparkline: switch quality track",
     "             between Phred ASCII and a",
     "             quick-look sparkline graph.",
-    "`toggle` accepts any unambiguous substring",
+    "- clips:     soft clips as bases, e.g.",
+    "             (ACGT), or as lengths, s(4).",
+    "- mask:      `=` for bases matching the",
+    "             reference. Off shows the",
+    "             bases, mismatches highlighted.",
+    "- colour:    colour the reference and read",
+    "             bases not matching it. Also",
+    "             `color`.",
+    "`toggle` accepts any unambiguous prefix",
     "of the argument, e.g. `tg qual`.",
 });
 static constexpr Cmd toggleCmd{
-    toggleNames, "(quality|insertion|table|sparkline)", toggleDesc,
+    toggleNames, "<option>", toggleDesc,
     [] (std::string_view args) -> CmdResult {
       const auto tokens = cmd_split_whitespace (args);
       if (tokens.size() != 1) {
-        return {false, CMD_FMT_MISUSE("takes a single argument", toggleCmd)};
+        return {
+            false, CMD_FMT_MISUSE ("takes a single argument", toggleCmd)
+        };
       }
-      // get single arg
-      const auto& tok = tokens.back();
-
-      // NOTE: all unambiguous from the first char (so far)
-      static constexpr std::array<std::string_view, 4> opts{
-          "quality", "insertion", "table", "sparkline"
-      };
-      for (const auto& opt : opts) {
-        if (tok == opt.substr (0, tok.length())) {
-          if (opt == "quality") {
-            g_ui::drawQualTrack = !g_ui::drawQualTrack;
-          }
-          else if (opt == "insertion") {
-            g_ui::drawInsTrack = !g_ui::drawInsTrack;
-          }
-          else if (opt == "table") {
-            g_ui::drawTable = !g_ui::drawTable;
-          }
-          else if (opt == "sparkline") {
-            g_ui::drawSparkline = !g_ui::drawSparkline;
-          }
-          else {
-            TUI_UNREACHABLE ("toggle command malformed, unknown opt", opt);
-          }
-          return {true, CMD_GENERIC_SUCCESS};
-        }
+      const auto found = find_toggle (tokens.back());
+      if (!found) {
+        return {false, CMD_FMT_MISUSE (found.error(), toggleCmd)};
       }
-      return {false, CMD_FMT_MISUSE (
-          fmt::format ("Unknown option: \"{}\"", tok), toggleCmd
-      )};
+      bool& toggle = **found;
+      if (&toggle == &g_ui::drawMask && !g_db::locusInfo.refSlice) {
+        // true to clear input; nothing to retry
+        return {true, "No reference loaded, no effect"};
+      }
+      toggle = !toggle;
+      return {true, CMD_GENERIC_SUCCESS};
     }
 };
 
@@ -491,16 +537,21 @@ static constexpr Cmd dumpCmd{
     [] (std::string_view args) -> CmdResult {
       const auto tokens = cmd_split_whitespace (args);
       if (tokens.size() != 1) {
-        return {false, CMD_FMT_MISUSE("takes a single argument", dumpCmd)};
+        return {
+            false, CMD_FMT_MISUSE ("takes a single argument", dumpCmd)
+        };
       }
 
       const std::filesystem::path path{tokens[0]};
       if (std::error_code ec; std::filesystem::exists (
               std::filesystem::symlink_status (path, ec)
           )) {
-        return {false, fmt::format (
-            "{} already exists; refusing to overwrite", path.string()
-        )};
+        return {
+            false,
+            fmt::format (
+                "{} already exists; refusing to overwrite", path.string()
+            )
+        };
       }
 
       sqlite3* o_dest = nullptr;
@@ -514,16 +565,21 @@ static constexpr Cmd dumpCmd{
       });
       if (const auto rc = sqlite3_open (path.c_str(), &o_dest);
           rc != SQLITE_OK) {
-        return {false, apb_describe_sqlite_failure (
-            "Failed to dump database to disk", rc, sqlite3_errmsg (o_dest)
-        )};
+        return {
+            false, apb_describe_sqlite_failure (
+                       "Failed to dump database to disk", rc,
+                       sqlite3_errmsg (o_dest)
+                   )
+        };
       }
       // dest errmsg is unreliable once the copy has finished
       if (const auto rc = apb_copy_db (g_db::conn, o_dest);
           rc != SQLITE_OK) {
-        return {false, apb_describe_sqlite_failure (
-            "Failed to dump database to disk", rc, std::nullopt
-        )};
+        return {
+            false, apb_describe_sqlite_failure (
+                       "Failed to dump database to disk", rc, std::nullopt
+                   )
+        };
       }
       success = true;
       return {true, fmt::format ("Dumped database to {}", path.string())};
@@ -549,7 +605,7 @@ static constexpr Cmd helpCmd{
     [] (std::string_view args) -> CmdResult {
       const auto tokens = cmd_split_whitespace (args);
       if (tokens.size() > 1) {
-        return {false, CMD_FMT_MISUSE("too many args", helpCmd)};
+        return {false, CMD_FMT_MISUSE ("too many args", helpCmd)};
       }
 
       helpblocks::TextBlockRef content;
@@ -582,21 +638,24 @@ static constexpr Cmd helpCmd{
         }
       }
       else {
-        return {false, CMD_FMT_MISUSE (
-            fmt::format ("unknown topic {}", tokens[0]), helpCmd
-        )};
+        return {
+            false, CMD_FMT_MISUSE (
+                       fmt::format ("unknown topic {}", tokens[0]), helpCmd
+                   )
+        };
       }
 
       if (!size_and_set_overlay_widget (content)) {
-        return {false, CMD_FMT_FAIL ("terminal too small to display help pane")};
+        return {
+            false, CMD_FMT_FAIL ("terminal too small to display help pane")
+        };
       }
-      apb_log::log_push("focusing overlay");
+      apb_log::log_push ("focusing overlay");
       tui_state::focus = tui_state::focus_mode_t::overlayMode;
       return {true, CMD_GENERIC_SUCCESS};
     }
 };
 
-// clang-format on
 
 static constexpr std::span<const Cmd* const> get_cmd_registry()
 {
@@ -683,6 +742,16 @@ TEST_CASE ("command registry has no overlapping names")
   if (dup != names.end()) {
     FAIL ("duplicate command name: ", *dup);
   }
+}
+
+TEST_CASE ("find_toggle matches option prefixes, as the toggle command")
+{
+  CHECK (find_toggle ("colour") == &g_ui::drawColour);
+  CHECK (find_toggle ("color") == &g_ui::drawColour);
+  CHECK (find_toggle ("qual") == &g_ui::drawQualTrack);
+  CHECK_FALSE (find_toggle ("c"));  // clips, colour
+  CHECK_FALSE (find_toggle ("Colour"));
+  CHECK_FALSE (find_toggle ("bogus"));
 }
 
 TEST_CASE ("command descriptions are <= 50 characters in width")

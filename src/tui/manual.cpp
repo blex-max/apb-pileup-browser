@@ -19,9 +19,9 @@ static constexpr std::string_view manualChunk1 =
 
 This is the manual for apb version )md" APB_VERSION
     R"md(. This manual is generated directly from the apb binary.
-If you need a different version of the manual, please check the helptext for instructions as to how to generate the manual for your version of the tool.
+If you need a different version of the manual, please check the helptext for instructions as to how to generate the manual for your version of the tool. An HTML copy of the manual may also be hosted at https://blex-max.github.io/apb-pileup-browser/, if you prefer reading in the browser.
 
-If you are reading this manual from a file on disk (rather than the webpage hosted with the apb GitHub repo), it is recommended to read this manual using a markdown viewer. If you are reading on a cluster and do not have a markdown viewer, try a pager such as `less`. If you have a sufficiently recent version of less, you can use `less --wordwrap` for an improved experience.
+If you are reading locally, the manual is best read using a markdown viewer. If you are reading on a cluster and do not have a markdown viewer, try a pager such as `less`. If you have a sufficiently recent version of less, you can use `less --wordwrap` for an improved experience.
 
 apb is subject to change pending user feedback until the 1.0 release. Some aspects of the tool are unpolished and quirky - I will continue to work on those. In the meantime please send any feedback via GitHub issues at https://github.com/blex-max/apb-pileup-browser, where you will also find the README for installation instructions, the project roadmap, and other background.
 
@@ -42,9 +42,11 @@ See the helptext from `apb --help` for the canonical guide to the CLI. Some addi
 
 `apb DB` reopens a database file previously produced by `--dump` (or the in-TUI `dump` command), and does not take any other file input.
 
+`-s/--settings` sets display options on opening the TUI, using the same option names as the in-TUI `toggle` command. For example `apb -s colour=on,mask=off` would tell apb to use colour, and to turn off masking of bases matching reference with `=`. See the `toggle` command in Section 3.2 for the full list of options.
+
 ## 3) TUI Usage
 
-On starting apb you will enter the TUI. The TUI is split into 2 major regions. At the top you have the read viewer, made up of an alignment pane on the left and a table pane of per-read data on the right. Information about the pileup locus is displayed at the top left of the read viewer. At the bottom you have a command prompt at which you can enter commands to query the reads and control the display. Commands are typed at the command prompt `>`, and return messages are displayed below at the double chevron. Queries will be displayed at the top right of the prompt, including the count of reads matching the query. In the alignment pane, `=` matches the reference, `x` is a deletion, and a ring over a base marks an insertion, displayed beneath at `^`.
+On starting apb you will enter the TUI. The TUI is split into two major regions. At the top you have the read viewer, made up of an alignment pane on the left and a table pane of per-read data on the right. Information about the pileup locus is displayed at the top left of the read viewer. At the bottom you have a command prompt at which you can enter commands to query the reads and control the display. Commands are typed at the command prompt `>`, and return messages are displayed below at the double chevron. Queries will be displayed at the top right of the prompt, including the count of reads matching the query. In the alignment pane, `=` matches the reference, `x` is a deletion, a ring over a base marks an insertion, displayed beneath at `^`, and soft-clipped bases are shown in brackets. The appearance of the alignment pane can be configured with the `toggle` command, for example to display `ACTG...` for bases matching reference, instead of masking with `=`.
 
 ### 3.1) Basic Navigation
 
@@ -84,7 +86,7 @@ For advanced users, note that most of these map directly onto fields in htslib's
 
 The apb query commands provide a simple wrapper around (sqlite3-based) SQL. This means you can directly query the pileup to view and count reads by their properties, such as the base, flag, and cigar string. apb provides three major commands for querying - `where`, for filtering the pileup to reads matching a condition; `order by`, for sorting or grouping reads in the view; and `count`, for quantifying reads. This is best explained by example:
 
-If this is your first time using apb, you may find it useful to walk through the following example in the demo mode, which can be accessed at the CLI by `apb --demo`. The numbers will not exactly match the examples as the examples are only illustrative.
+If this is your first time using apb, you may find it useful to walk through the following example in the demo mode, which can be accessed at the CLI by `apb --demo`. The numbers will not exactly match the examples as the examples are only illustrative. For a full list of queryable columns, see Section 3.3 above.
 
 Imagine we are inspecting a candidate SNV variant locus. We may start by filtering the pileup to only reads which the caller should consider. Specifics will vary by caller, but a common starting point is "reads which map well, have mapped mates, and aren't duplicates, qc fails, or secondary/supplementary alignments". At the command prompt we enter:
 ```
@@ -157,7 +159,7 @@ Querying is flexible and powerful. Some useful examples:
 
 When viewing multiple alignment pileups, use `instr()` to subset your query to a specific file, e.g.:
 ```
-where instr(path, 'PD12345a') and base != 'A'
+where instr(source, 'PD12345a') and base != 'A'
 ```
 
 #### Indels at the Pileup Locus
@@ -233,9 +235,13 @@ Any and all of these approaches may be combined, and more is possible. See SQLit
 
 ## Addenda & Troubleshooting
 
+### Colour
+
+apb can optionally colour bases displayed in the TUI according as is generally accepted; A=Green, C=Blue, G=Orange, T=Red. However, apb reads these colours from your terminal palette and uses the 8 basic colours to maximise compatibility. This means that a) G is actually yellow, since orange is not amongst the basic 8 terminal colours, and b) the readibility of the colour scheme depends on your terminal configuration and is not a property of apb. Supplying a colour palette directly to apb may be a supported feature in the future.
+
 ### The `dump` Functionality
 
-A dump is a small, self-contained sqlite3 file with just the reads at the specified locus. A few use cases:
+A dump is a small, self-contained sqlite3 file containing the reads at the specified locus. A few use cases:
 
 - Application of complex SQL and downstream use - `sqlite3 my.db` allows for complex querying (`GROUP BY`, aggregates, summaries, etc.) and programmatic use of apb (`apb --dump my.db --ref my.ref chr1:12345 my.bam && sqlite3 -header -csv my.db < query.sql > results.csv`).
 - Sharing - Dumps tend to be quite small files. Sending the dump allows the reciever to view the pileup you're looking at without needing the original alignment files or reference genome (or even `apb` if they're happy just to use `sqlite3`).

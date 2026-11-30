@@ -3,15 +3,16 @@
 #include <fmt/format.h>
 #include <sqlite3.h>
 
+#include <algorithm>
 #include <cctype>
 #include <cstddef>
 #include <cstdint>
 #include <string>
 #include <string_view>
-#include <utility>
 #include <vector>
 
 #include "apb_db/apb_db_schema.hpp"
+#include "sqlite_col.hpp"
 #include "tui_assert.hpp"
 #include "utility/cleanup.hpp"
 
@@ -59,10 +60,14 @@ PileupMetadata get_locus_data (sqlite3* conn)
       )
   };
 
-  out.pos = sqlite3_column_int64 (o_stmt, schema::MetaTableSelect::pos);
-  out.start =
-      sqlite3_column_int64 (o_stmt, schema::MetaTableSelect::start);
-  out.end = sqlite3_column_int64 (o_stmt, schema::MetaTableSelect::end);
+  out.pos = sqlite3_column_int64 (
+      o_stmt, schema::MetaTableSelect::pileup_position
+  );
+  out.start = sqlite3_column_int64 (
+      o_stmt, schema::MetaTableSelect::records_start
+  );
+  out.end =
+      sqlite3_column_int64 (o_stmt, schema::MetaTableSelect::records_end);
 
   if (sqlite3_column_type (o_stmt, schema::MetaTableSelect::ref) !=
       SQLITE_NULL) {
@@ -77,10 +82,41 @@ PileupMetadata get_locus_data (sqlite3* conn)
     TUI_ASSERT (!out.refSlice.value().empty());
   }
 
-  out.nAln = static_cast<int16_t> (
-      sqlite3_column_int (o_stmt, schema::MetaTableSelect::n_aln)
-  );
+  out.nAln =
+      sqlite3_column_int64 (o_stmt, schema::MetaTableSelect::n_sources);
 
+  return out;
+}
+
+std::vector<AlnFile> get_aln_files (sqlite3* conn)
+{
+  sqlite3_stmt* o_stmt = nullptr;
+  TUI_S3_EXPECT (
+      sqlite3_prepare_v2 (
+          conn,
+          "SELECT a.id, a.source, a.has_contig, COALESCE (t.n, 0) "
+          "FROM record_sources AS a LEFT JOIN "
+          "(SELECT source_id, COUNT(*) AS n FROM sam_records "
+          "GROUP BY source_id) AS t ON t.source_id = a.id "
+          "ORDER BY a.id;",
+          -1, &o_stmt, NULL
+      ),
+      SQLITE_OK
+  );
+  Defer stmt_cleanup ([&o_stmt]() { sqlite3_finalize (o_stmt); });
+
+  std::vector<AlnFile> out;
+  int rc;
+  while ((rc = sqlite3_step (o_stmt)) == SQLITE_ROW) {
+    out.push_back ({
+        .id = sqlite3_column_int64 (o_stmt, 0),
+        .path = col_text (o_stmt, 1).value_or ("*"),
+        .hasContig = sqlite3_column_int (o_stmt, 2) != 0,
+        .nTotal = static_cast<uint64_t> (sqlite3_column_int64 (o_stmt, 3)),
+        .nQuery = 0,
+    });
+  }
+  TUI_ASSERT (rc == SQLITE_DONE, rc);
   return out;
 }
 
@@ -100,10 +136,10 @@ int set_query (const QueryFragments& query)
     userQuerySuffix.append ("\n");
   }
 
-  // order by path is mandatory for purposes
+  // order by source is mandatory for purposes
   // of multi-alignment view. Irrelevant
   // for single-file view.
-  userQuerySuffix.append (" ORDER BY path");
+  userQuerySuffix.append (" ORDER BY source_id");
   if (!query.orderBy.empty()) {
     userQuerySuffix.append (", ");
     userQuerySuffix.append (query.orderBy);
@@ -114,7 +150,7 @@ int set_query (const QueryFragments& query)
     // Materialise temp table of ordered rowids of `reads` from user query,
     // to avoid paying the cost of sorting every frame.
     const auto sqlCreateTempTable = fmt::format (
-        "CREATE TEMP TABLE new_ordered_query AS SELECT id, path_id FROM "
+        "CREATE TEMP TABLE new_ordered_query AS SELECT id, source_id FROM "
         "reads "
         "{}\n;",
         userQuerySuffix
@@ -124,14 +160,12 @@ int set_query (const QueryFragments& query)
       sqlite3_finalize (o_createTblStmt);
     });
     if (const auto rc = sqlite3_prepare_v2 (
-            conn, sqlCreateTempTable.data(),
-            static_cast<int> (sqlCreateTempTable.size()), &o_createTblStmt,
-            NULL
+            conn, sqlCreateTempTable.data(), -1, &o_createTblStmt, NULL
         );
         rc != SQLITE_OK) {
       return rc;
     }
-    // FIXME: should path_id be indexed to speed up table creation?
+    // FIXME: should source_id be indexed to speed up table creation?
     if (const auto rc = sqlite3_step (o_createTblStmt);
         rc != SQLITE_DONE) {
       return rc;
@@ -190,59 +224,33 @@ int set_query (const QueryFragments& query)
     TUI_ASSERT (queryRowCount >= 0);
   }
 
-  /* check which alignments have reads */
-  if (locusInfo.nAln > 1) {
-    std::vector<EmptyFile> emptyForQuery;
-    sqlite3_stmt* o_alnSelStmt = nullptr;
+  /* count reads per file in new query */
+  if (!alnFiles.empty()) {
+    for (auto& file : alnFiles) {
+      file.nQuery = 0;
+    }
+    sqlite3_stmt* o_countStmt = nullptr;
     TUI_S3_EXPECT (
         sqlite3_prepare_v2 (
             conn,
-            "SELECT a.path, a.has_contig, "
-            "EXISTS (SELECT 1 FROM per_record_data AS r WHERE r.path_id = "
-            "a.id) AS has_any_reads FROM alignment_files AS a LEFT JOIN "
-            "(SELECT "
-            "DISTINCT path_id FROM ordered_query) AS o ON o.path_id = "
-            "a.id "
-            "WHERE o.path_id IS NULL ORDER BY a.id;",
-            -1, &o_alnSelStmt, NULL
+            "SELECT source_id, COUNT(*) FROM ordered_query "
+            "GROUP BY source_id;",
+            -1, &o_countStmt, NULL
         ),
         SQLITE_OK
     );
-    Defer alnSelStmt_cleanup ([&o_alnSelStmt]() {
-      sqlite3_finalize (o_alnSelStmt);
+    Defer countStmt_cleanup ([&o_countStmt]() {
+      sqlite3_finalize (o_countStmt);
     });
     int rc;
-    while ((rc = sqlite3_step (o_alnSelStmt)) == SQLITE_ROW) {
-      const std::string path{
-          reinterpret_cast<const char*> (
-              sqlite3_column_text (o_alnSelStmt, 0)
-          ),
-          static_cast<size_t> (sqlite3_column_bytes (o_alnSelStmt, 0))
-      };
-      const bool hasContig =
-          static_cast<bool> (sqlite3_column_int (o_alnSelStmt, 1));
-      const bool hasAnyReads =
-          static_cast<bool> (sqlite3_column_int (o_alnSelStmt, 2));
-
-      // NOTE: any file which does not have locus reads/contig
-      // will always retain the same reason, so maybe this is
-      // suboptimal to fetch this info every query. But it will do,
-      // it's not a major cost.
-      if (hasAnyReads) {
-        emptyForQuery.emplace_back (
-            path, EmptyFileReason::noMatchingReads
-        );
-      }
-      else if (hasContig) {
-        emptyForQuery.emplace_back (path, EmptyFileReason::noReadsAtLocus);
-      }
-      else {
-        emptyForQuery.emplace_back (path, EmptyFileReason::contigAbsent);
-      }
+    while ((rc = sqlite3_step (o_countStmt)) == SQLITE_ROW) {
+      const auto id = sqlite3_column_int64 (o_countStmt, 0);
+      const auto file = std::ranges::find (alnFiles, id, &AlnFile::id);
+      TUI_ASSERT (file != alnFiles.end(), id);
+      file->nQuery =
+          static_cast<uint64_t> (sqlite3_column_int64 (o_countStmt, 1));
     }
-    TUI_ASSERT (rc == SQLITE_DONE);
-
-    queryEmptyFiles = std::move (emptyForQuery);
+    TUI_ASSERT (rc == SQLITE_DONE, rc);
   }
 
   sqlite3_stmt* br_newDisplayStmt = nullptr;
@@ -296,20 +304,20 @@ std::vector<std::string> fetch_page_qnames (int64_t offset, int64_t limit)
   std::vector<std::string> out;
   while (sqlite3_step (stmt) == SQLITE_ROW) {
     out.emplace_back (
-        reinterpret_cast<const char*> (
-            sqlite3_column_text (stmt, schema::UserReadViewSelect::qname)
-        )
+        col_text (stmt, schema::UserReadViewSelect::qname).value_or ("*")
     );
   }
   sqlite3_reset (stmt);
   return out;
 }
 
-std::string row_path (sqlite3_stmt* stmt)
+// finalize before close, and null both, so repeat calls are no-ops
+void reset_db_globals()
 {
-  return reinterpret_cast<const char*> (
-      sqlite3_column_text (stmt, schema::UserReadViewSelect::path)
-  );
+  sqlite3_finalize (g_db::displayStmt);
+  g_db::displayStmt = nullptr;
+  sqlite3_close_v2 (g_db::conn);
+  g_db::conn = nullptr;
 }
 
 }  // namespace
@@ -317,17 +325,13 @@ std::string row_path (sqlite3_stmt* stmt)
 // FIXME: complete implemententation here!
 TEST_CASE ("set_query behaviour")
 {
-  Defer backstop_cleanup ([]() { sqlite3_close_v2 (g_db::conn); });
+  Defer backstop_cleanup (reset_db_globals);
   SUBCASE ("Behaviour expectatations in normal use")
   {
     // wipe any existing data, set up fresh db for test
-    // TODO: macro
-    sqlite3_finalize (g_db::displayStmt);
-    g_db::displayStmt = nullptr;
-    sqlite3_close_v2 (g_db::conn);
-    g_db::conn = nullptr;
+    reset_db_globals();
     REQUIRE (sqlite3_open (":memory:", &g_db::conn) == SQLITE_OK);
-    Defer db_cleanup ([]() { sqlite3_close_v2 (g_db::conn); });
+    Defer db_cleanup (reset_db_globals);
     REQUIRE (apb_create_schema (g_db::conn) == SQLITE_OK);
     //FIXME get locus data
 #define DEF_TEST_REC(test_qname, test_mapq) \
@@ -357,6 +361,8 @@ TEST_CASE ("set_query behaviour")
             },
             true
         },
+        test::TestAln{"no_reads.bam", std::nullopt, true},
+        test::TestAln{"no_contig.bam", std::nullopt, false},
     });
 #undef DEF_TEST_REC
 
@@ -385,7 +391,7 @@ TEST_CASE ("set_query behaviour")
           fetch_page_qnames (0, 10) == std::vector<std::string>{"read2_f1"}
       );
     }
-    SUBCASE ("ordering uses path as primary sort key")
+    SUBCASE ("ordering uses source as primary sort key")
     {
       REQUIRE (
           g_db::set_query ({.where = {}, .orderBy = {"mapq DESC"}}) ==
@@ -417,35 +423,29 @@ TEST_CASE ("set_query behaviour")
       CHECK (g_db::nQueryRows == nRowsBefore);
       CHECK (fetch_page_qnames (0, 10) == pageBefore);
     }
+    SUBCASE ("per-file read counts")
+    {
+      g_db::alnFiles = get_aln_files (g_db::conn);
+      Defer files_cleanup ([]() { g_db::alnFiles.clear(); });
+      const auto& files = g_db::alnFiles;
+      REQUIRE (files.size() == 4);
+      CHECK (files[2].path == "no_reads.bam");
+      CHECK (files[2].hasContig);
+      CHECK_FALSE (files[3].hasContig);
+      CHECK (files[0].nTotal == 3);
+      CHECK (files[1].nTotal == 3);
+      CHECK (files[2].nTotal == 0);
+      CHECK (files[3].nTotal == 0);
+
+      REQUIRE (
+          g_db::set_query ({.where = {"qname = 'read2_f1'"}}) == SQLITE_OK
+      );
+      CHECK (files[0].nQuery == 1);
+      CHECK (files[1].nQuery == 0);
+      // 1 read, then 3 files without reads
+      CHECK (g_db::nScrollRows() == 4);
+    }
   }
-
-  // SUBCASE ("files without reads are correctly classified")
-  // {
-  //   DbFixture fx (
-  //       {{"no_reads.bam", true},
-  //        {"no_contig.bam", false},
-  //        {"has_reads.bam", true}}
-  //   );
-  //   copy_reads_to_file (4);
-
-  //   // nothing matches: all four files are empty, file 1 and 4 only by query
-  //   REQUIRE (g_db::set_query ({.where = {"qname = 'none'"}}) == SQLITE_OK);
-  //   CHECK (g_db::nQueryRows == 0);
-  //   using R = g_db::EmptyFileReason;
-  //   const auto& ef = g_db::queryEmptyFiles;
-  //   REQUIRE (ef.size() == 4);
-  //   CHECK (ef[0].path == "test.bam");
-  //   CHECK (ef[0].reason == R::noMatchingReads);
-  //   CHECK (ef[1].path == "no_reads.bam");
-  //   CHECK (ef[1].reason == R::noReadsAtLocus);
-  //   CHECK (ef[2].path == "no_contig.bam");
-  //   CHECK (ef[2].reason == R::contigAbsent);
-  //   CHECK (ef[3].reason == R::noMatchingReads);
-
-  //   // files with matching reads are not listed
-  //   REQUIRE (g_db::set_query ({}) == SQLITE_OK);
-  //   CHECK (g_db::queryEmptyFiles.size() == 2);
-  // }
 }
 
 #endif  // DOCTEST_CONFIG_DISABLE

@@ -1,8 +1,8 @@
 cmake_minimum_required (VERSION 3.22)
 
 project(apb
-  LANGUAGES C CXX
-  VERSION 0.5.1
+  LANGUAGES CXX
+  VERSION 0.6.0
 )
 
 if(NOT CMAKE_BUILD_TYPE)
@@ -84,9 +84,10 @@ add_executable(apb
   src/utility/abort_fatal.cpp
   src/apb_db/apb_db_core.cpp
   src/apb_db/apb_db_helpers.cpp
-  src/generic/describe.cpp
+  src/tui/describe.cpp
   src/apb_db/apb_db_transform_hts.cpp
   src/tui/tb2_impl.cpp
+  src/tui/sqlite_col.cpp
   src/tui/cmd.cpp
   src/tui/event.cpp
   src/tui/input.cpp
@@ -140,9 +141,10 @@ if(APB_BUILD_TESTS)
     tests/test.cpp
     tests/fixtures.cpp
     src/apb_db/apb_db_helpers.cpp
-    src/generic/describe.cpp
+    src/tui/describe.cpp
     src/apb_db/apb_db_transform_hts.cpp
     src/apb_db/apb_db_core.cpp
+    src/tui/sqlite_col.cpp
     src/tui/cmd.cpp
     src/tui/query.cpp
     src/tui/state.cpp
