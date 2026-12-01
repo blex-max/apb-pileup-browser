@@ -1,13 +1,15 @@
 // clang-format off
-#include <sqlite3.h>
 #include "sqlite3ext.h"
 SQLITE_EXTENSION_INIT1
 #include "apb_ext.h"
 #include "apb_ext_core.h"
 
+#include <htslib/sam.h>
+
 #include <assert.h>
 #include <stdint.h>
 #include <stddef.h>
+#include <stdlib.h>
 // clang-format on
 
 #define S3_TRUE 1
@@ -45,23 +47,35 @@ void apb_base_at_sqlite (
   }
   const sqlite3_int64 readGStart_0ho = readGStart_1c - 1;
 
+  const int lCig = sqlite3_value_bytes (argv[1]);
+  uint32_t* br_cig;
+  unsigned long nCigOp = 0;
   switch (sqlite3_value_type (argv[1])) {
   case SQLITE_NULL:
     sqlite3_result_null (ctx);
     return;
   case SQLITE_BLOB:
+    br_cig = (uint32_t*)sqlite3_value_blob (argv[1]);
+    nCigOp = (unsigned long)lCig / sizeof (uint32_t);
     break;
   case SQLITE_TEXT:
-    // FIXME: accept and translate to blob?
+    if (sam_parse_cigar (
+            (const char*)sqlite3_value_text (argv[1]), NULL, &br_cig,
+            &nCigOp
+        ) != -1) {
+      break;
+    }
+    sqlite3_result_error (
+        ctx, "apb_base_at: error parsing cigar string provided to arg 2",
+        -1
+    );
   default:
     sqlite3_result_error (
-        ctx, "apb_base_at: cigar (arg 2) must be a blob", -1
+        ctx, "apb_base_at: cigar (arg 2) must be a blob or text", -1
     );
     return;
   }
-  const uint32_t* br_cig = (uint32_t*)sqlite3_value_blob (argv[1]);
-  unsigned long nCigOp =
-      (unsigned long)sqlite3_value_bytes (argv[1]) / sizeof (uint32_t);
+
 
   switch (sqlite3_value_type (argv[2])) {
   case SQLITE_NULL:
