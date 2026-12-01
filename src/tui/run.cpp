@@ -20,6 +20,18 @@ namespace g_db = tui_state::db;
 int run_tui (sqlite3* conn)
 {
   g_db::conn = conn;
+  if (const auto rc = create_tui_records_view (g_db::conn);
+      rc != SQLITE_OK) {
+    std::cerr << fmt::format (
+                     "Error: could not create internal records table, "
+                     "reporting: {} ({}) - {}",
+                     sqlite3_errstr (rc), rc, sqlite3_errmsg (g_db::conn)
+                 )
+              << std::endl;
+  }
+
+
+  // FIXME: no longer necessary to store locus data
   g_db::locusInfo = get_locus_data (g_db::conn);
   TUI_ASSERT (g_db::locusInfo.valid(), g_db::locusInfo.to_string());
   if (g_db::locusInfo.nAln > 1) {
@@ -65,7 +77,7 @@ int run_tui (sqlite3* conn)
       return EXIT_FAILURE;
     case TB_ERR_NO_TERM:
     case TB_ERR_UNSUPPORTED_TERM:
-        // FIXME: what values of TERM does apb support?? Document.
+      // FIXME: what values of TERM does apb support?? Document.
       std::cerr << fmt::format (
                        "Error: {}. Try a different terminal, or "
                        "set TERM to something apb supports (e.g. "

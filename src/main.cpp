@@ -290,6 +290,40 @@ static int run_query (
     sqlite3* conn, const std::string& query, bool json, bool wrap
 )
 {
+  // user-facing view hides internal columns
+  // TODO: document
+  constexpr std::string_view sqlCreateReadsView = R"sql(
+    CREATE TEMP VIEW reads AS
+      SELECT
+        r.id, s.source, r.qname, r.flag, r.start, r.end, r.mapq, r.cigar,
+        -- '=' if mate on the db contig, per SAM RNEXT;
+        -- all records share that contig
+        CASE WHEN c.contig = (SELECT contig FROM locus_metadata)
+          THEN '='
+          ELSE c.contig
+        END AS mtid,
+        r.mstart, r.seq, r.qual, r.tags,
+        p.qpos,
+        -- base/basequal at pileup position; NULL if deleted/refskip or no pileup row
+        CASE WHEN p.is_del = 0 AND p.is_refskip = 0
+          THEN substr (r.seq, p.qpos, 1)
+        END AS base,
+        CASE WHEN p.is_del = 0 AND p.is_refskip = 0
+          THEN unicode (substr (r.qual, p.qpos, 1)) - 33
+        END AS basequal,
+        p.indel, p.is_del, p.is_refskip
+      FROM sam_records r
+      LEFT JOIN pileup_records p ON p.id = r.pileup_id
+      LEFT JOIN record_sources s ON s.id = r.source_id
+      LEFT JOIN contigs c ON c.id = r.mtid_id;
+  )sql";
+  if (sqlite3_exec (conn, sqlCreateReadsView.data(), NULL, NULL, NULL) !=
+      SQLITE_OK) {
+    std::cerr << "Error: could not create reads view: "
+              << sqlite3_errmsg (conn) << std::endl;
+    return EXIT_FAILURE;
+  }
+
   sqlite3_stmt* stmt = nullptr;
   const char* tail = nullptr;
   if (sqlite3_prepare_v2 (conn, query.c_str(), -1, &stmt, &tail) !=

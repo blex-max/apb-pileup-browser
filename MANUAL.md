@@ -192,16 +192,16 @@ The following reference table is also available via `help col` at the prompt.
       the read/template name.                   
       NULL if missing.                          
   `flag`:                                       
-      integer (bitfield) / NULL                 
-      SAM bitwise FLAG. NULL if missing.        
+      integer (bitfield)                        
+      SAM bitwise FLAG.                         
   `start`:                                      
       integer > 0                               
       1-based leftmost mapping position of      
       read.                                     
   `end`:                                        
-      integer >= start / NULL                   
+      integer >= start                          
       1-based rightmost mapping position of     
-      read. NULL if missing.                    
+      read.                                     
   `mapq`:                                       
       integer 0-254 / NULL                      
       read mapping quality. NULL if             
@@ -219,9 +219,8 @@ The following reference table is also available via `help col` at the prompt.
       is the first base after the deletion.     
       NULL if no pileup.                        
   `cigar`:                                      
-      text / NULL                               
+      text                                      
       CIGAR string of alignment operations.     
-      NULL if missing.                          
   `mtid`:                                       
       text / NULL                               
       reference name of the mate/next read.     

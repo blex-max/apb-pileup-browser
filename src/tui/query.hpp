@@ -52,6 +52,10 @@ struct AlnFile {
 // Get alignment files from db, in source order
 std::vector<AlnFile> get_aln_files (sqlite3* conn);
 
+// Create the tui_records VIEW the TUI queries against.
+// Returns sqlite3 integer code
+[[nodiscard]] int create_tui_records_view (sqlite3* conn);
+
 namespace tui_state::db {
 
 // ALL MANAGED BY set_query()

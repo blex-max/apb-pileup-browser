@@ -120,6 +120,37 @@ std::vector<AlnFile> get_aln_files (sqlite3* conn)
   return out;
 }
 
+int create_tui_records_view (sqlite3* conn)
+{
+  // NOTE: when the viewer shows nearby reads, add
+  // `pileup_id IS NOT NULL AS aligned_to_locus` (shifts UserReadViewSelect)
+  constexpr std::string_view sqlCreateTuiView = R"sql(
+    CREATE TEMP VIEW tui_records AS
+      SELECT
+        r.*,
+        -- '=' if mate on the db contig, per SAM RNEXT;
+        -- all records share that contig
+        CASE WHEN c.contig = (SELECT contig FROM locus_metadata)
+          THEN '='
+          ELSE c.contig
+        END AS mtid,
+        p.qpos, p.indel, p.is_del, p.is_refskip,
+        -- base/basequal at pileup position; NULL if deleted/refskip or no pileup row
+        CASE WHEN p.is_del = 0 AND p.is_refskip = 0
+          THEN substr (r.seq, p.qpos, 1)
+        END AS base,
+        CASE WHEN p.is_del = 0 AND p.is_refskip = 0
+          THEN unicode (substr (r.qual, p.qpos, 1)) - 33
+        END AS basequal,
+        s.source
+      FROM sam_records r
+      LEFT JOIN pileup_records p ON p.id = r.pileup_id
+      LEFT JOIN record_sources s ON s.id = r.source_id
+      LEFT JOIN contigs c ON c.id = r.mtid_id;
+  )sql";
+  return sqlite3_exec (conn, sqlCreateTuiView.data(), NULL, NULL, NULL);
+}
+
 namespace tui_state::db {
 
 // FIXME: it would be more convenient for testing etc.
@@ -147,11 +178,11 @@ int set_query (const QueryFragments& query)
   }
 
   {
-    // Materialise temp table of ordered rowids of `reads` from user query,
-    // to avoid paying the cost of sorting every frame.
+    // Materialise temp table of ordered rowids of `tui_records` from user
+    // query, to avoid paying the cost of sorting every frame.
     const auto sqlCreateTempTable = fmt::format (
         "CREATE TEMP TABLE new_ordered_query AS SELECT id, source_id FROM "
-        "reads "
+        "tui_records "
         "{}\n;",
         userQuerySuffix
     );
@@ -261,7 +292,8 @@ int set_query (const QueryFragments& query)
   TUI_S3_EXPECT (
       sqlite3_prepare_v2 (
           conn,
-          "SELECT r.* FROM ordered_query o JOIN reads r ON r.id = o.id "
+          "SELECT r.* FROM ordered_query o "
+          "JOIN tui_records r ON r.id = o.id "
           "WHERE o.rowid > ?1 ORDER BY o.rowid LIMIT ?2;",
           -1, &br_newDisplayStmt, NULL
       ),
@@ -333,6 +365,7 @@ TEST_CASE ("set_query behaviour")
     REQUIRE (sqlite3_open (":memory:", &g_db::conn) == SQLITE_OK);
     Defer db_cleanup (reset_db_globals);
     REQUIRE (apb_create_schema (g_db::conn) == SQLITE_OK);
+    REQUIRE (create_tui_records_view (g_db::conn) == SQLITE_OK);
     //FIXME get locus data
 #define DEF_TEST_REC(test_qname, test_mapq) \
   test::TestRecord{                         \

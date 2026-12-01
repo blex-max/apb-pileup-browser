@@ -321,7 +321,7 @@ static constexpr Cmd countCmd{
       auto query = g_db::userQuery;
       const auto curWhere = query.where;
 
-      std::string sqlCountQuery{"SELECT COUNT(*) FROM reads WHERE "};
+      std::string sqlCountQuery{"SELECT COUNT(*) FROM tui_records WHERE "};
       if (!curWhere.empty()) {
         sqlCountQuery.append (
             fmt::format ("({}) AND ({});", curWhere, args)
@@ -382,8 +382,9 @@ static constexpr Cmd countAllCmd{
         return {false, CMD_FMT_MISUSE ("no condition given", countAllCmd)};
       }
 
-      std::string sqlCountQuery =
-          fmt::format ("SELECT COUNT(*) FROM reads WHERE {}\n;", args);
+      std::string sqlCountQuery = fmt::format (
+          "SELECT COUNT(*) FROM tui_records WHERE {}\n;", args
+      );
 
       // only the new args can be at fault; the rest already compiled
       const auto fail_with_args = [&args]() {

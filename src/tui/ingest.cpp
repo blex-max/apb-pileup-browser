@@ -156,8 +156,7 @@ static void discard_new_db (
 }
 
 // open a new apb with schema created
-// inside an open transaction. Caller commits, or discard_new_db on
-// failure.
+// inside an open transaction.
 static conn_or_failmsg_t open_new_db (
     const std::optional<std::filesystem::path>& dbOutPath
 )
@@ -230,9 +229,8 @@ static conn_or_failmsg_t open_new_db (
 // reference slice. Converts from 1-based closed db coordinates.
 // Callers must have inserted records, all with an end.
 // FIXME: add tests
-static std::expected<std::pair<int64_t, int64_t>, int> records_span_0ho (
-    sqlite3* conn
-)
+static std::expected<std::pair<int64_t, int64_t>, int>
+get_records_span_0ho (sqlite3* conn)
 {
   sqlite3_stmt* o_stmt = nullptr;
   if (const auto rc = sqlite3_prepare_v2 (
@@ -491,7 +489,7 @@ conn_or_failmsg_t ingest_sam (
       if (const auto ret = apb_transform_pileup1 (
               {pileup.br_plpArr + p1Consumed, pEnd}, inputRecBuf,
               [&aln, &parsedLocus] (int mtid) {
-                // locus name as typed, so the reads view's '=' holds
+                // locus name as typed, so the views' '=' holds
                 // when typed via a header alias (AN:)
                 return std::cmp_equal (mtid, aln.locusTid)
                            ? parsedLocus.contig.c_str()
@@ -537,7 +535,7 @@ conn_or_failmsg_t ingest_sam (
     std::optional<std::string> refSlice;
     if (ff) {
       // reads were found, and transformed reads always have an end
-      const auto span = records_span_0ho (conn);
+      const auto span = get_records_span_0ho (conn);
       if (!span) {
         return std::unexpected (apb_describe_sqlite_failure (
             "Failed to read records span", span.error(),
@@ -881,7 +879,7 @@ conn_or_failmsg_t ingest_demo (
     }
   }
 
-  const auto span = records_span_0ho (conn);
+  const auto span = get_records_span_0ho (conn);
   if (!span) {
     return std::unexpected (apb_describe_sqlite_failure (
         "Failed to read demo records span", span.error(),

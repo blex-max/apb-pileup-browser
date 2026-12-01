@@ -178,7 +178,7 @@ static bool valid (const apb_row1_t& rec)
   r1.cigBlob = {br_cig, br_cig + nCig};
 
   /* stringify mtid, if available */
-  // real contig name; the reads view renders '='.
+  // real contig name; the tui_records/reads views render '='.
   // NULL if no mate reference (core.mtid < 0).
   if (mtid2name && br_b1->core.mtid >= 0) {
     const auto* name = mtid2name (br_b1->core.mtid);

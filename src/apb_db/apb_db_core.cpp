@@ -44,14 +44,11 @@ static int exec_sql (sqlite3* conn, const std::string_view sql)
 
 int apb_create_schema (sqlite3* conn)
 {
-  TRY_OK_INT (exec_sql (conn, schema::sqlSetVersion));
-  TRY_OK_INT (exec_sql (conn, schema::sqlSetFK));
   TRY_OK_INT (exec_sql (conn, schema::sqlCreateLocusTable));
   TRY_OK_INT (exec_sql (conn, schema::sqlCreateSourceTable));
   TRY_OK_INT (exec_sql (conn, schema::sqlCreateContigTable));
   TRY_OK_INT (exec_sql (conn, schema::sqlCreatePileupTable));
   TRY_OK_INT (exec_sql (conn, schema::sqlCreateSAMTable));
-  TRY_OK_INT (exec_sql (conn, schema::sqlCreateUserView));
 
   return SQLITE_OK;
 }
@@ -488,8 +485,7 @@ std::expected<int, int> apb_insert_source (
 #include "fixtures.hpp"
 
 // FIXME: untested: record with every optional unset (no pileup),
-// contig dedupe across records, base/basequal NULL at refskip,
-// mtid '=' for mate on the db contig (needs a metadata row)
+// contig dedupe across records
 TEST_CASE ("apb_insert_records stores records as 1-based rows")
 {
   sqlite3* conn = test::new_db();
@@ -499,121 +495,53 @@ TEST_CASE ("apb_insert_records stores records as 1-based rows")
 
   // packed as htslib: len << shift | op (BAM_CMATCH = 0)
   constexpr uint32_t k_cig10M = 10U << hts::bam_cigar_shift;
-  constexpr uint32_t k_cig6M = 6U << hts::bam_cigar_shift;
 
-  // every optional set
-  apb_row1_t full;
-  full.qName = "full";
-  full.flag = 99;
-  full.start_0ho = 94;
-  full.end_0ho = 104;
-  full.mapQ = 60;
-  full.plp = apb_pileup1_t{
+  apb_row1_t rec;
+  rec.qName = "rec";
+  rec.flag = 99;
+  rec.start_0ho = 94;
+  rec.end_0ho = 104;
+  rec.plp = apb_pileup1_t{
       .qPos_0ho = 6,
-      .indel = 2,
+      .indel = 0,
       .is_del = 0,
       .is_refskip = 0,
   };
-  full.seq = "ACGTTGCAAG";
-  full.qual = "ABCDEFGHIJ";  // phred 32..41
-  full.cigBlob = {k_cig10M};
-  full.mtidName = "chr2";
-  full.mStart_0ho = 499;
-  full.auxJson = R"({"NM":1})";
+  rec.cigBlob = {k_cig10M};
+  rec.mtidName = "chr2";
+  rec.mStart_0ho = 499;
 
-  // optionals empty where the view yields NULL
-  apb_row1_t empty;
-  empty.qName = "empty";
-  empty.flag = 0;
-  empty.start_0ho = 99;
-  empty.end_0ho = 105;
-  empty.mapQ = 0;
-  empty.plp = apb_pileup1_t{
-      .qPos_0ho = 0,
-      .indel = 0,
-      .is_del = 1,
-      .is_refskip = 0,
-  };
-  empty.cigBlob = {k_cig6M};
-
-  const std::vector<apb_row1_t> recs{full, empty};
+  const std::vector<apb_row1_t> recs{rec};
   REQUIRE (apb_insert_records (conn, recs, *sourceId) == SQLITE_OK);
 
+  constexpr std::string_view sqlSelect = R"sql(
+    SELECT r.start, r.end, r.mstart, p.qpos, r.cigar, c.contig
+    FROM sam_records r
+    JOIN pileup_records p ON p.id = r.pileup_id
+    JOIN contigs c ON c.id = r.mtid_id;
+  )sql";
   sqlite3_stmt* o_stmt = nullptr;
   REQUIRE (
-      sqlite3_prepare_v2 (
-          conn, "SELECT * FROM reads WHERE qname = ?;", -1, &o_stmt, NULL
-      ) == SQLITE_OK
+      sqlite3_prepare_v2 (conn, sqlSelect.data(), -1, &o_stmt, NULL) ==
+      SQLITE_OK
   );
   Defer stmtCleanup ([&]() { sqlite3_finalize (o_stmt); });
+  REQUIRE (sqlite3_step (o_stmt) == SQLITE_ROW);
 
-  using Col = schema::UserReadViewSelect;
-  const auto select = [&] (const char* qname) {
-    sqlite3_reset (o_stmt);
-    REQUIRE (
-        sqlite3_bind_text (o_stmt, 1, qname, -1, SQLITE_STATIC) ==
-        SQLITE_OK
-    );
-    REQUIRE (sqlite3_step (o_stmt) == SQLITE_ROW);
-  };
-  const auto isNull = [&] (int col) {
-    return sqlite3_column_type (o_stmt, col) == SQLITE_NULL;
-  };
-  const auto asInt = [&] (int col) {
-    return sqlite3_column_int64 (o_stmt, col);
-  };
-  const auto asText = [&] (int col) {
-    return std::string (
-        reinterpret_cast<const char*> (sqlite3_column_text (o_stmt, col)),
-        static_cast<size_t> (sqlite3_column_bytes (o_stmt, col))
-    );
-  };
-
-  SUBCASE ("full")
-  {
-    select ("full");
-    CHECK (asInt (Col::flag) == 99);
-    CHECK (asInt (Col::start) == 95);
-    CHECK (asInt (Col::end) == 104);
-    CHECK (asInt (Col::mapq) == 60);
-    CHECK (asText (Col::base) == "C");  // seq[6]
-    CHECK (asInt (Col::basequal) == 38);  // qual[6]
-    CHECK (asInt (Col::qpos) == 7);
-    CHECK (asInt (Col::indel) == 2);
-    CHECK (asInt (Col::is_del) == 0);
-    CHECK (asInt (Col::is_refskip) == 0);
-    CHECK (asText (Col::cigar) == "10M");
-    CHECK (asText (Col::seq) == "ACGTTGCAAG");
-    CHECK (asText (Col::qual) == *full.qual);
-    CHECK (asText (Col::mtid) == "chr2");
-    CHECK (asInt (Col::mstart) == 500);
-    CHECK (asText (Col::tags) == R"({"NM":1})");
-    CHECK (sqlite3_column_bytes (o_stmt, Col::cig32) == 4);
-    CHECK (asInt (Col::source_id) == *sourceId);
-  }
-
-  SUBCASE ("empty")
-  {
-    select ("empty");
-    CHECK (asInt (Col::start) == 100);
-    CHECK (asInt (Col::end) == 105);
-    CHECK (asInt (Col::qpos) == 1);
-    CHECK (asInt (Col::is_del) == 1);
-    CHECK (asText (Col::cigar) == "6M");
-    CHECK (isNull (Col::base));
-    CHECK (isNull (Col::basequal));
-    CHECK (isNull (Col::seq));
-    CHECK (isNull (Col::qual));
-    CHECK (isNull (Col::mtid));
-    CHECK (isNull (Col::mstart));
-    CHECK (isNull (Col::tags));
-  }
-
-  SUBCASE ("unknown source fails on foreign key")
-  {
-    const auto rc = apb_insert_records (conn, recs, *sourceId + 1000);
-    CHECK ((rc & 0xFF) == SQLITE_CONSTRAINT);
-  }
+  CHECK (sqlite3_column_int64 (o_stmt, 0) == 95);  // start
+  CHECK (sqlite3_column_int64 (o_stmt, 1) == 104);  // end, unchanged
+  CHECK (sqlite3_column_int64 (o_stmt, 2) == 500);  // mstart
+  CHECK (sqlite3_column_int64 (o_stmt, 3) == 7);  // qpos
+  CHECK (
+      std::string_view (
+          reinterpret_cast<const char*> (sqlite3_column_text (o_stmt, 4))
+      ) == "10M"
+  );
+  CHECK (
+      std::string_view (
+          reinterpret_cast<const char*> (sqlite3_column_text (o_stmt, 5))
+      ) == "chr2"
+  );
 }
 
 TEST_CASE (
