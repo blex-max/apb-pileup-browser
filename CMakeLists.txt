@@ -68,10 +68,40 @@ if(NOT HTSLIB_TARGET)
 endif()
 
 if(NOT HTSLIB_TARGET)
-  message(FATAL_ERROR
-    "Could not find htslib directly or via pkg-config. "
-    "Set both HTSLIB_INCLUDE_DIR and HTSLIB_LIBRARY to use user install."
+  set(HTSLIB_VERSION "1.25")
+  set(HTSLIB_INSTALL_DIR "${CMAKE_BINARY_DIR}/htslib-install")
+  message(STATUS "No system htslib >=1.17 found; fetching and building "
+    "htslib ${HTSLIB_VERSION} from github.com/samtools/htslib")
+
+  include(FetchContent)
+  include(ExternalProject)
+  FetchContent_Declare(
+    htslib
+    URL "https://github.com/samtools/htslib/releases/download/${HTSLIB_VERSION}/htslib-${HTSLIB_VERSION}.tar.bz2"
+    URL_HASH SHA256=158c271e4e2986bb2dd11283b640edc10c56695b293df77a109ce99480303730
+    DOWNLOAD_EXTRACT_TIMESTAMP TRUE
   )
+  FetchContent_MakeAvailable(htslib)
+
+  ExternalProject_Add(
+    htslib-build
+    SOURCE_DIR "${htslib_SOURCE_DIR}"
+    INSTALL_DIR "${HTSLIB_INSTALL_DIR}"
+    CONFIGURE_COMMAND "<SOURCE_DIR>/configure" "--prefix=<INSTALL_DIR>"
+    BUILD_COMMAND make -j
+    INSTALL_COMMAND make install
+  )
+
+  add_library(htslib SHARED IMPORTED GLOBAL)
+  add_library(htslib::htslib ALIAS htslib)
+  set_target_properties(htslib PROPERTIES
+    IMPORTED_LOCATION "${HTSLIB_INSTALL_DIR}/lib/libhts.so"
+    INTERFACE_INCLUDE_DIRECTORIES "${HTSLIB_INSTALL_DIR}/include"
+  )
+  add_dependencies(htslib htslib-build)
+  file(MAKE_DIRECTORY "${HTSLIB_INSTALL_DIR}/include")
+  set(CMAKE_BUILD_RPATH "${HTSLIB_INSTALL_DIR}/lib")
+  set(HTSLIB_TARGET htslib::htslib)
 endif()
 
 set(APB_COMPILE_DEFINITIONS
@@ -111,8 +141,10 @@ target_compile_options(apb
   -Wnull-dereference
   -Wformat=2
   -Werror=return-type
-  -Wno-c99-designator
 )
+if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+  target_compile_options(apb PRIVATE -Wno-c99-designator)
+endif()
 target_include_directories(apb
   PRIVATE
   src
@@ -145,7 +177,9 @@ if(APB_BUILD_TESTS)
   )
   add_dependencies(apb-tests apb)
   target_compile_definitions(apb-tests PRIVATE ${APB_COMPILE_DEFINITIONS})
-  target_compile_options(apb-tests PRIVATE -Wno-c99-designator)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    target_compile_options(apb-tests PRIVATE -Wno-c99-designator)
+  endif()
   target_include_directories(apb-tests PRIVATE src tests)
   target_link_libraries(apb-tests
     PRIVATE

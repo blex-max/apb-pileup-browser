@@ -1,264 +1,516 @@
 #include "expand.hpp"
 
 #include <fmt/format.h>
+#include <htslib/sam.h>
 
-#include <array>
-#include <cstring>
-#include <map>
+#include <cstdint>
+#include <memory_resource>
 #include <string>
-#include <string_view>
+#include <vector>
 
-#ifdef STDERR_DEBUG
-#include <iostream>
-#define CERR_DEBUG(msg) std::cerr << msg << std::endl;
-#else
-#define CERR_DEBUG(msg)
-#endif
+namespace pmr = std::pmr;
 
-// On my mac, compile command for testing this TU from build/:
-// rm expand-tests; clang++ -std=c++23 -DFMT_HEADER_ONLY -DSTDERR_DEBUG \
-//   -I ../vendor/fmt/include \
-//   -I ../vendor/doctest \
-//   ../tests/test.cpp \
-//   ../src/generic/expand.cpp \
-//   -o expand-tests && ./expand-tests
+namespace {
 
-/* --- apb expansion tokens --- */
-// TODO: more notes!
+using Arena = pmr::monotonic_buffer_resource;
+using u8 = uint8_t;
+using u16 = uint16_t;
+using u32 = uint32_t;
+using u64 = uint64_t;
+using usize = size_t;
+using i8 = int8_t;
+using i16 = int16_t;
+using i32 = int32_t;
+using i64 = int64_t;
 
-// clang-format off
-#define APB_EXPAND_LAMBDA \
-  [] (std::string_view trailing, std::string* out) -> incr_else_errmsg_t
-// clang-format on
+enum class MacroType : u8 {
+    Error,
 
-static constexpr apb_expansion_token_t apb_expand_tag{
-    "tag",
-    APB_EXPAND_LAMBDA {
-      /* syntax: tag 'RG' IS... */
-      auto fail = [] (std::string_view msg) {
-        return std::unexpected<std::string> (
-            fmt::format ("Failed to expand '@tag'- {}", msg)
-        );
-      };
-
-      size_t ic = 0;
-      ic += 3;  // jump kw
-      while (trailing[ic] == ' ') {
-        ++ic;
-        if (ic >= trailing.size()) {
-          return fail ("expected single quotes, got end of string");
-        }
-      }
-      if (trailing[ic] != '\'') {
-        return fail (
-            fmt::format ("expected single quotes, got {}", trailing[ic])
-        );
-      }
-      ++ic;
-      std::string tagKey;
-      while (trailing[ic] != '\'') {
-        // suboptimal. Could memcpy...
-        tagKey += trailing[ic];
-        ++ic;
-        if (ic >= trailing.size()) {
-          return fail (
-              "expected matching ''' (single quote) after opening "
-              "quote, got end of string"
-          );
-        }
-      }
-      ++ic;  // jump final single quote
-      out->append (fmt::format ("tags ->> '$.{}'", tagKey));
-      return ic;
-    }
+    Tag,
+    Flag,
 };
 
+struct Macro {
+    MacroType type;
+    std::string_view source;
+    usize sourcePos;
+    std::string_view expression;
+    pmr::string expansion;
+};
 
-static auto apb_keywords = []() {
-  static auto kw_arr = std::to_array<const apb_expansion_token_t*> ({
-      &apb_expand_tag,
-  });
-  std::sort (
-      begin (kw_arr), end (kw_arr), [] (const auto* a, const auto* b) {
-        return a->token.size() > b->token.size();
-      }
-  );
-  return kw_arr;
-}();
+struct Parser {
+    Arena& arena;
+    std::string_view source;
+    usize pos;
+};
 
+enum class FlagType : u16 {
+    None = 0,
 
-// FIXME: This implementation is a mess rn:
-// - allowing the tag token to go `@tag 'XX'` was a mistake.
-//   Whitespace separation makes the whole thing way more complicated.
-//   Allow only expansion fns with the syntax `@fntok(args[, ...])` and
-//   naive substitution tokens like `@subtok`.
-//   - Or, put in the effort to figure out how to safely lex whitespace.
-//     But I think it would require a pretty full featured lexer to be able to
-//    to apply e.g. `@token <compound-conditional-arg>`.
-// - lex the inputs more.
-//   - `@fntok()` should recieve only the proximate matching bracket pair as input.
-//   - `@subtok` recieves nothing.
-// - NOTE: I intend to provide the user with the ability to select arbitrary
-//   columns for display in the TUI. The most obvious syntax is 'col <cond> [AS <name>],
-//   since that matches raw SQL. However since querying is piecewise `name` cannot be
-//   a transient alias. I think I can do this by literally materialising the column
-//   into the temp table which is used for querying, thereby making it available
-//   to subsequent filter/sort operations. If so, users *may* not need to be able
-//   to define substitution tokens at runtime, and then we only support built-in
-//   expansion tokens (tag, flag, match, feature_at, ...)
-// FIXME: shortest match len is taken statically and assumes tokenRegistry
-// is presorted...
-// FIXME: token matching is too naive - @foobar matches @foo
-// FIXME: other bugs... dropped @, oob read...
-// TODO: substitution registry not handled.
-// NOTE: token indicator char could be argument to function, but I don't have
-// a use case for doing that as of now.
-std::string apb_expand_tokens (
-    std::string_view s,
-    std::span<const apb_expansion_token_t*> expansionRegistry,
-    std::span<const apb_substitution_token_t*> substitutionRegistry,
-    const token_opts_t opts
-)
+    ReadPaired = BAM_FPAIRED,
+    ReadProperPair = BAM_FPROPER_PAIR,
+    ReadUnmapped = BAM_FUNMAP,
+    MateUnmapped = BAM_FMUNMAP,
+    ReadReverseStrand = BAM_FREVERSE,
+    MateReverseStrand = BAM_FMREVERSE,
+    FirstInPair = BAM_FREAD1,
+    SecondInPair = BAM_FREAD2,
+    NotPrimaryAlignment = BAM_FSECONDARY,
+    QCFail = BAM_FQCFAIL,
+    Duplicate = BAM_FDUP,
+    SupplementaryAlignment = BAM_FSUPPLEMENTARY,
+};
+
+struct Flag {
+    bool negated = false;
+    FlagType type = FlagType::None;
+};
+
+FlagType flag_for(char ch)
 {
-  // "@" is (currently) the selected character for token substitution by apb
-  // (implicitly " @", i.e. space-@).
-  static constexpr auto apb_expansion_prefix = '@';
+    // clang-format off
+    switch (ch) {
+        case 'A': return FlagType::ReadPaired;
+        case 'B': return FlagType::ReadProperPair;
+        case 'C': return FlagType::ReadUnmapped;
+        case 'D': return FlagType::MateUnmapped;
+        case 'E': return FlagType::ReadReverseStrand;
+        case 'F': return FlagType::MateReverseStrand;
+        case 'G': return FlagType::FirstInPair;
+        case 'H': return FlagType::SecondInPair;
+        case 'I': return FlagType::NotPrimaryAlignment;
+        case 'J': return FlagType::QCFail;
+        case 'K': return FlagType::Duplicate;
+        case 'L': return FlagType::SupplementaryAlignment;
+        default:  return FlagType::None;
+    }
+    // clang-format on
+}
 
-  CERR_DEBUG (
-      fmt::format ("called apb_expand_tokens on input string {}", s)
-  );
+bool is_in_bounds(std::string_view source, usize pos)
+{
+    const bool result = (pos < source.size());
+    return result;
+}
 
-  if (s.empty()) {
-    return "";
-  }
-  // add 2 for " @"
-  static auto shortest_match_len =
-      expansionRegistry.back()->token.size() + 2;
-  const auto slen = std::ssize (s);
-  if (slen <= shortest_match_len) {
-    CERR_DEBUG ("string too short to contain any keywords");
-    return std::string{s};
-  }
+bool is_whitespace(std::string_view source, usize pos)
+{
+    if (is_in_bounds(source, pos)) {
+        const char val = source.at(pos);
+        return (val == ' ' || val == '\n' || val == '\t' || val == '\r');
+    }
+    return false;
+}
 
-  size_t ic = 0;
-  std::string out;
-  while (ic < s.size()) {
-    // FIXME: suboptimal to build output char by char.
-    switch (s[ic]) {
-    case ' ': {
-      CERR_DEBUG ("found ' ' (space)");
-      out += ' ';
-      ic++;
-      if (s[ic] == apb_expansion_prefix) {
-        CERR_DEBUG ("found @ after space");
-        ic++;
-        // we may have found an apb token.
-        // Does a known apb keyword appear after it?
-        CERR_DEBUG (fmt::format ("trailing string is: {}", s.substr (ic)));
-        for (const auto* regTok : expansionRegistry) {
-          CERR_DEBUG (fmt::format ("Trying kw {}", regTok->token));
-          if (regTok->token.size() > (s.size() - ic)) {
-            continue;
-          }
-          if (std::strncmp (
-                  regTok->token.data(), s.data() + ic, regTok->token.size()
-              ) == 0) {
-            // we have a match, call fn
-            CERR_DEBUG (
-                fmt::format (
-                    "matched {}; calling expansion fn with ic at {}",
-                    regTok->token, ic
-                )
-            );
-            if (const auto ret =
-                    regTok->fn (std::string_view{s.data() + ic}, &out);
-                !ret) {
-              // FIXME: do something of more substance
-              // on error. Report message and position in
-              // input where error occured.
-              CERR_DEBUG (
-                  fmt::format ("expansion failed: {}", ret.error())
-              );
-            }
-            else {
-              ic += *ret;
-            }
-            CERR_DEBUG (
-                fmt::format (
-                    "after expansion, output string is now: {}\nic at: {}",
-                    out, ic
-                )
-            );
-            break;
-          }
+bool is_escaped(std::string_view source, usize pos)
+{
+    bool escaped = false;
+    usize at = pos - 1;
+
+    // NOTE: An odd number of preceding backslashes means the token is escaped.
+    while (is_in_bounds(source, at) && source.at(at) == '\\') {
+        escaped = !escaped;
+        --at;
+    }
+
+    return escaped;
+}
+
+void parse_macro(Parser& parser, std::string_view macroStr, MacroType macroType, Macro& result)
+{
+    const usize macroStart = parser.pos;
+    const usize tagLen = macroStr.size();
+    const usize tagEnd = macroStart + tagLen - 1;
+
+    if (is_in_bounds(parser.source, tagEnd)) {
+        const std::string_view check = parser.source.substr(macroStart, tagLen);
+        if (check != macroStr) {
+            parser.pos += 1;
+            return;
         }
-        break;
-      }
+        parser.pos += tagLen;
     }
-    default:
-      out += s[ic];
-      ic++;
-      break;
-    }
-    CERR_DEBUG (
-        fmt::format ("at end of cycle, expanded string is {}", out)
-    );
-  }
 
-  CERR_DEBUG ("");  // insert newline
-  return out;
+    // Read macro body.
+    const usize closeBracketPos = parser.source.find(')', parser.pos);
+    if (closeBracketPos == std::string_view::npos) {
+        return;
+    }
+    const usize exprStart = parser.pos;
+    const usize exprLen = closeBracketPos - exprStart;
+    parser.pos = closeBracketPos + 1;
+
+    result.type = macroType;
+    result.source = parser.source.substr(macroStart, parser.pos - macroStart);
+    result.sourcePos = macroStart;
+    result.expression = parser.source.substr(exprStart, exprLen);
+}
+
+pmr::vector<Macro> find_macros(Parser& parser)
+{
+    const std::string_view source = parser.source;
+    pmr::vector<Macro> macros{ &parser.arena };
+
+    while (parser.pos < source.size()) {
+        // Find the next occurrence of '@' token in input string.
+        // NOTE: No attempt is made to check if the macro is within a quoted string.
+        parser.pos = source.find('@', parser.pos);
+        if (parser.pos == std::string_view::npos) {
+            break;
+        }
+
+        // Skip escaped tokens and tokens not preceded by whitespace.
+        bool skip = false;
+        if (parser.pos > 0 && !is_whitespace(source, parser.pos - 1)) {
+            skip = true;
+        }
+        if (!skip && is_escaped(source, parser.pos)) {
+            skip = true;
+        }
+        if (!skip && !is_in_bounds(source, parser.pos + 1)) {
+            skip = true;
+        }
+        if (skip) {
+            ++parser.pos;
+            continue;
+        }
+
+        const char peek = source.at(parser.pos + 1);
+        Macro macro{};
+        macro.type = MacroType::Error;
+
+        switch (peek) {
+            case 't': {
+                parse_macro(parser, "@tag(", MacroType::Tag, macro);
+            } break;
+
+            case 'f': {
+                parse_macro(parser, "@flag(", MacroType::Flag, macro);
+            } break;
+
+            default: {
+                ++parser.pos;
+                continue;
+            }
+        }
+
+        if (macro.type != MacroType::Error) {
+            macros.push_back(macro);
+        }
+    }
+
+    return macros;
+}
+
+pmr::string expand_tag_macro(Arena& arena, Macro& macro)
+{
+    usize pos = 0;
+    pmr::string expansion{ &arena };
+
+    // TODO: Allow matched quotation marks in macro body e.g. `@tag('XY')`.
+    const bool hasSingleQuote = macro.expression.find('\'', pos) != std::string_view::npos;
+    const bool hasDoubleQuote = macro.expression.find('"', pos) != std::string_view::npos;
+    if (hasSingleQuote || hasDoubleQuote) {
+        macro.type = MacroType::Error;
+        return expansion;
+    }
+
+    expansion += fmt::format("tags ->> '$.{}'", macro.expression);
+
+    return expansion;
+}
+
+pmr::string expand_flag_macro(Arena& arena, Macro& macro)
+{
+    usize pos = 0;
+    pmr::string expansion{ &arena };
+    pmr::vector<Flag> flags{ &arena };
+    Flag currentFlag{};
+
+    while (is_in_bounds(macro.expression, pos)) {
+        switch (char val = macro.expression.at(pos); val) {
+            case ' ':
+            case '\n':
+            case '\t':
+            case '\r':
+                break; // ignore whitespace
+
+            case '!': {
+                currentFlag.negated = !currentFlag.negated;
+            } break;
+
+            case ',': {
+                if (currentFlag.type == FlagType::None) {
+                    // Unexpected comma: no preceding flag name.
+                    macro.type = MacroType::Error;
+                    return expansion;
+                }
+                flags.push_back(currentFlag);
+                currentFlag = {};
+            } break;
+
+            default: {
+                if (currentFlag.type != FlagType::None) {
+                    // NOTE: Only single-character flag names are supported.
+                    macro.type = MacroType::Error;
+                    return expansion;
+                }
+                currentFlag.type = flag_for(val);
+            } break;
+        }
+        ++pos;
+    }
+
+    if (currentFlag.type != FlagType::None) {
+        flags.push_back(currentFlag);
+    }
+
+    if (!flags.empty()) {
+        bool first = true;
+        for (Flag flag : flags) {
+            if (first) {
+                first = false;
+            } else {
+                expansion += " AND ";
+            }
+            expansion += fmt::format("(flag & {}) = {}", (u16)flag.type, flag.negated ? 0 : 1);
+        }
+    }
+
+    return expansion;
+}
+
+} // namespace
+
+std::string apb_expand_macros(std::string_view source)
+{
+    std::byte storage[16 * 1024];
+    Arena arena{ storage, sizeof storage };
+
+    Parser parser{ .arena = arena, .source = source, .pos = 0 };
+    pmr::vector<Macro> macros = find_macros(parser);
+
+    pmr::string temp{ &arena };
+    temp.reserve(source.size() * 2);
+
+    usize sourcePos = 0;
+    for (Macro& macro : macros) {
+        switch (macro.type) {
+            case MacroType::Error:
+                continue;
+
+            case MacroType::Tag: {
+                macro.expansion = expand_tag_macro(parser.arena, macro);
+            } break;
+
+            case MacroType::Flag: {
+                macro.expansion = expand_flag_macro(parser.arena, macro);
+            } break;
+        }
+
+        if (macro.type == MacroType::Error) {
+            // Macro could not be expanded (invalid syntax).
+            continue;
+        }
+
+        const usize start = macro.sourcePos;
+        const usize end = start + macro.source.size();
+
+        temp += source.substr(sourcePos, start - sourcePos);
+        temp += macro.expansion;
+        sourcePos = end;
+    }
+
+    temp += source.substr(sourcePos, source.size() - sourcePos);
+
+    return std::string(temp.data(), temp.size());
 }
 
 #ifndef DOCTEST_CONFIG_DISABLE
 
 #include "doctest.h"
 
-TEST_CASE ("apb_expand_tokens")
+TEST_CASE("@flag macro expands to SQL bitmask")
 {
-  // FIXME: these are not tests for apb_expand_tokens
-  // They are tests of apb_expand_tag...
-  // Should be separate test cases with clear boundaries
-  SUBCASE (R"txt( @tag 'xx' is expanded to tags ->> '$.xx' )txt")
-  {
-    constexpr std::string_view expected =
-        R"txt(WHERE tags ->> '$.RG' IS 'sample1';)txt";
-    SUBCASE ("proper usage")
+    SUBCASE(R"txt( `@flag(A)` -> `(flag & 1) = 1` )txt")
     {
-      constexpr std::string_view input =
-          R"txt(WHERE @tag 'RG' IS 'sample1';)txt";
-      CHECK (apb_expand_tokens (input, apb_keywords, {}, {}) == expected);
+        constexpr std::string_view input = R"txt(WHERE @flag(A);)txt";
+        constexpr std::string_view expected = R"txt(WHERE (flag & 1) = 1;)txt";
+        CHECK(apb_expand_macros(input) == expected);
     }
 
-    SUBCASE ("whitespace irrelevant")
+    SUBCASE(R"txt( `@flag(!A)` -> `(flag & 1) = 0` )txt")
     {
-      SUBCASE ("missing space")
-      {
-        constexpr std::string_view input =
-            R"txt(WHERE @tag'RG' IS 'sample1';)txt";
-        CHECK (
-            apb_expand_tokens (input, apb_keywords, {}, {}) == expected
-        );
-      }
-
-      SUBCASE ("extra spaces")
-      {
-        constexpr std::string_view input =
-            R"txt(WHERE @tag   'RG' IS 'sample1';)txt";
-        CHECK (
-            apb_expand_tokens (input, apb_keywords, {}, {}) == expected
-        );
-      }
+        constexpr std::string_view input = R"txt(WHERE @flag(!A);)txt";
+        constexpr std::string_view expected = R"txt(WHERE (flag & 1) = 0;)txt";
+        CHECK(apb_expand_macros(input) == expected);
     }
 
-    SUBCASE ("@ prefix mandatory")
+    SUBCASE(R"txt( `@flag(A, B)` -> `(flag & 1) = 1 AND (flag & 2) = 1` )txt")
     {
-      constexpr std::string_view input =
-          R"txt(WHERE tag 'RG' IS 'sample1';)txt";
-      CHECK (apb_expand_tokens (input, apb_keywords, {}, {}) == input);
+        constexpr std::string_view input = R"txt(WHERE @flag(A, B);)txt";
+        constexpr std::string_view expected = R"txt(WHERE (flag & 1) = 1 AND (flag & 2) = 1;)txt";
+        CHECK(apb_expand_macros(input) == expected);
     }
 
-    // FIXME: add misuse cases
-  }
+    SUBCASE(R"txt( `@flag(!A, !B)` -> `(flag & 1) = 0 AND (flag & 2) = 0` )txt")
+    {
+        constexpr std::string_view input = R"txt(WHERE @flag(!A, !B);)txt";
+        constexpr std::string_view expected = R"txt(WHERE (flag & 1) = 0 AND (flag & 2) = 0;)txt";
+        CHECK(apb_expand_macros(input) == expected);
+    }
+
+    SUBCASE(R"txt( `@flag(A, !B)` -> `(flag & 1) = 1 AND (flag & 2) = 0` )txt")
+    {
+        constexpr std::string_view input = R"txt(WHERE @flag(A, !B))txt";
+        constexpr std::string_view expected = R"txt(WHERE (flag & 1) = 1 AND (flag & 2) = 0)txt";
+        CHECK(apb_expand_macros(input) == expected);
+    }
+
+    SUBCASE(R"txt( `@flag(A, !B, !C)` -> `(flag & 1) = 1 AND (flag & 2) = 0 AND (flag & 4) = 0` )txt")
+    {
+        constexpr std::string_view input = R"txt(WHERE @flag(A, !B, !C))txt";
+        constexpr std::string_view expected
+            = R"txt(WHERE (flag & 1) = 1 AND (flag & 2) = 0 AND (flag & 4) = 0)txt";
+        CHECK(apb_expand_macros(input) == expected);
+    }
+
+    SUBCASE(R"txt( edge case: double negation has logical behaviour )txt")
+    {
+        constexpr std::string_view input = R"txt(WHERE @flag(!!A);)txt";
+        constexpr std::string_view expected = R"txt(WHERE (flag & 1) = 1;)txt";
+        CHECK(apb_expand_macros(input) == expected);
+    }
 }
 
-#endif  // DOCTEST_CONFIG_DISABLE
+TEST_CASE("@flag macro invalid usage")
+{
+    SUBCASE(R"txt( `@flag(A, !A)` invalid - conflicting flags )txt")
+    {
+        constexpr std::string_view input = R"txt(WHERE @flag(A, !A))txt";
+        CHECK(apb_expand_macros(input) == input);
+    }
+
+    SUBCASE(R"txt( `@flag(A, B, !A)` invalid - non-sequential conflicting flags )txt")
+    {
+        constexpr std::string_view input = R"txt(WHERE @flag(A, B, !A))txt";
+        CHECK(apb_expand_macros(input) == input);
+    }
+
+    SUBCASE(R"txt( whitespace before @flag body is not allowed )txt")
+    {
+        constexpr std::string_view input = R"txt(WHERE @flag (A))txt";
+        CHECK(apb_expand_macros(input) == input);
+    }
+
+    SUBCASE("@ prefix mandatory")
+    {
+        constexpr std::string_view input = R"txt(WHERE flag(A);)txt";
+        CHECK(apb_expand_macros(input) == input);
+    }
+}
+
+TEST_CASE("@tag macro expands to SQLite JSON subcomponent extraction")
+{
+    SUBCASE("single-character tag body")
+    {
+        constexpr std::string_view expected = R"txt(WHERE tags ->> '$.X' IS 'sample1';)txt";
+        constexpr std::string_view input = R"txt(WHERE @tag(X) IS 'sample1';)txt";
+        CHECK(apb_expand_macros(input) == expected);
+    }
+
+    SUBCASE("multi-character tag body")
+    {
+        constexpr std::string_view expected = R"txt(WHERE tags ->> '$.RG' IS 'sample1';)txt";
+        constexpr std::string_view input = R"txt(WHERE @tag(RG) IS 'sample1';)txt";
+        CHECK(apb_expand_macros(input) == expected);
+    }
+
+    SUBCASE("matched single quotes in tag body are ignored")
+    {
+        constexpr std::string_view expected = R"txt(WHERE tags ->> '$.RG' IS 'sample1';)txt";
+        constexpr std::string_view input = R"txt(WHERE @tag('RG') IS 'sample1';)txt";
+        CHECK(apb_expand_macros(input) == expected);
+    }
+
+    SUBCASE("matched double quotes in tag body are ignored")
+    {
+        constexpr std::string_view expected = R"txt(WHERE tags ->> '$.RG' IS 'sample1';)txt";
+        constexpr std::string_view input = R"txt(WHERE @tag("RG") IS 'sample1';)txt";
+        CHECK(apb_expand_macros(input) == expected);
+    }
+}
+
+TEST_CASE("@tag macro invalid usage")
+{
+    SUBCASE("whitespace before @tag body is not allowed")
+    {
+        constexpr std::string_view input = R"txt(WHERE @tag  (RG) IS 'sample1';)txt";
+        CHECK(apb_expand_macros(input) == input);
+    }
+
+    SUBCASE("@ prefix mandatory")
+    {
+        constexpr std::string_view input = R"txt(WHERE tag(RG) IS 'sample1';)txt";
+        CHECK(apb_expand_macros(input) == input);
+    }
+
+    SUBCASE("empty tag body not allowed")
+    {
+        constexpr std::string_view input = R"txt(WHERE tag() IS 'sample1';)txt";
+        CHECK(apb_expand_macros(input) == input);
+    }
+
+    SUBCASE("unmatched single quotes in tag body are not allowed")
+    {
+        constexpr std::string_view input = R"txt(WHERE @tag('RG) IS 'sample1';)txt";
+        CHECK(apb_expand_macros(input) == input);
+    }
+
+    SUBCASE("unmatched double quotes in tag body are not allowed")
+    {
+        constexpr std::string_view input = R"txt(WHERE @tag(RG") IS 'sample1';)txt";
+        CHECK(apb_expand_macros(input) == input);
+    }
+}
+
+TEST_CASE("is_escaped matches escaped characters")
+{
+    SUBCASE(R"txt( single backslash escape )txt")
+    {
+        constexpr std::string_view input = R"txt(\@)txt";
+        CHECK(is_escaped(input, 1) == true);
+    }
+
+    SUBCASE(R"txt( double backslash non-escape )txt")
+    {
+        constexpr std::string_view input = R"txt(\\@)txt";
+        CHECK(is_escaped(input, 2) == false);
+    }
+
+    SUBCASE(R"txt( triple backslash escape )txt")
+    {
+        constexpr std::string_view input = R"txt(\\\@)txt";
+        CHECK(is_escaped(input, 3) == true);
+    }
+
+    SUBCASE(R"txt( quadruple backslash non-escape )txt")
+    {
+        constexpr std::string_view input = R"txt(\\\\@)txt";
+        CHECK(is_escaped(input, 4) == false);
+    }
+
+    SUBCASE(R"txt( no backslash non-escape )txt")
+    {
+        constexpr std::string_view input = R"txt(@)txt";
+        CHECK(is_escaped(input, 0) == false);
+    }
+
+    SUBCASE(R"txt( whitespace after backslash non-escape )txt")
+    {
+        constexpr std::string_view input = R"txt(\ @)txt";
+        CHECK(is_escaped(input, 2) == false);
+    }
+}
+
+#endif // DOCTEST_CONFIG_DISABLE

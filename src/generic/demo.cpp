@@ -205,7 +205,7 @@ synthetic_pileup_t generate_demo_data (
     }
 
     uint16_t flag = BAM_FPAIRED;
-    flag |= coinFlip (rng) ? BAM_FREAD1 : BAM_FREAD2;
+    flag |= static_cast<uint16_t> (coinFlip (rng) ? BAM_FREAD1 : BAM_FREAD2);
     flag |= filterFlags[static_cast<size_t> (filterPicker (rng))];
     const bool isRev = coinFlip (rng);
     if (isRev) {

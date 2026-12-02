@@ -80,7 +80,7 @@ bool log_push (const std::string_view msg, bool writeSep)
     swap();
   }
   std::memcpy (&curBuf[*curIdx], msg.data(), msg.length());
-  *curIdx += msg.length();
+  *curIdx += static_cast<uint16_t> (msg.length());
   if (writeSep) {
     curBuf[*curIdx] = sepCh;
     (*curIdx)++;
