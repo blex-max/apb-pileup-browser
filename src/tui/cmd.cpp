@@ -237,7 +237,7 @@ static constexpr Cmd colCmd{
       }
       if (!nowHidden.empty()) {
         if (!outMsg.empty()) {
-          outMsg += "|";
+          outMsg += '|';
         }
         outMsg += fmt::format ("Hiding: {}", fmt::join (nowHidden, ", "));
       }

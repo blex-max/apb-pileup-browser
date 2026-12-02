@@ -31,7 +31,7 @@ template <typename... Args>
       name.remove_prefix (1);
     }
     if (!varInfo.empty()) {
-      varInfo += "\n";
+      varInfo += '\n';
     }
     varInfo += fmt::format ("{}={}", name, value);
     pos = (comma == std::string_view::npos) ? varNames.size() : comma + 1;

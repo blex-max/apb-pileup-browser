@@ -1,18 +1,12 @@
 #include "expand.hpp"
 
 #include <fmt/format.h>
+#include <htslib/sam.h>
 
 #include <cstdint>
 #include <memory_resource>
 #include <string>
 #include <vector>
-
-#ifdef STDERR_DEBUG
-#include <iostream>
-#define CERR_DEBUG(msg) std::cerr << msg << std::endl;
-#else
-#define CERR_DEBUG(msg)
-#endif
 
 namespace pmr = std::pmr;
 
@@ -53,18 +47,18 @@ struct Parser {
 enum class FlagType : u16 {
     None = 0,
 
-    ReadPaired = 1,
-    ReadProperPair = 2,
-    ReadUnmapped = 4,
-    MateUnmapped = 8,
-    ReadReverseStrand = 16,
-    MateReverseStrand = 32,
-    FirstInPair = 64,
-    SecondInPair = 128,
-    NotPrimaryAlignment = 256,
-    QCFail = 512,
-    Duplicate = 1024,
-    SupplementaryAlignment = 2048,
+    ReadPaired = BAM_FPAIRED,
+    ReadProperPair = BAM_FPROPER_PAIR,
+    ReadUnmapped = BAM_FUNMAP,
+    MateUnmapped = BAM_FMUNMAP,
+    ReadReverseStrand = BAM_FREVERSE,
+    MateReverseStrand = BAM_FMREVERSE,
+    FirstInPair = BAM_FREAD1,
+    SecondInPair = BAM_FREAD2,
+    NotPrimaryAlignment = BAM_FSECONDARY,
+    QCFail = BAM_FQCFAIL,
+    Duplicate = BAM_FDUP,
+    SupplementaryAlignment = BAM_FSUPPLEMENTARY,
 };
 
 struct Flag {
@@ -89,27 +83,6 @@ FlagType flag_for(char ch)
         case 'K': return FlagType::Duplicate;
         case 'L': return FlagType::SupplementaryAlignment;
         default:  return FlagType::None;
-    }
-    // clang-format on
-}
-
-char to_char(FlagType flagType)
-{
-    // clang-format off
-    switch (flagType) {
-        case FlagType::ReadPaired:             return 'A';
-        case FlagType::ReadProperPair:         return 'B';
-        case FlagType::ReadUnmapped:           return 'C';
-        case FlagType::MateUnmapped:           return 'D';
-        case FlagType::ReadReverseStrand:      return 'E';
-        case FlagType::MateReverseStrand:      return 'F';
-        case FlagType::FirstInPair:            return 'G';
-        case FlagType::SecondInPair:           return 'H';
-        case FlagType::NotPrimaryAlignment:    return 'I';
-        case FlagType::QCFail:                 return 'J';
-        case FlagType::Duplicate:              return 'K';
-        case FlagType::SupplementaryAlignment: return 'L';
-        default:                               return 0;
     }
     // clang-format on
 }
@@ -187,8 +160,17 @@ pmr::vector<Macro> find_macros(Parser& parser)
         }
 
         // Skip escaped tokens and tokens not preceded by whitespace.
-        if (is_escaped(source, parser.pos) || !is_whitespace(source, parser.pos - 1)
-            || !is_in_bounds(source, parser.pos + 1)) {
+        bool skip = false;
+        if (parser.pos > 0 && !is_whitespace(source, parser.pos - 1)) {
+            skip = true;
+        }
+        if (!skip && is_escaped(source, parser.pos)) {
+            skip = true;
+        }
+        if (!skip && !is_in_bounds(source, parser.pos + 1)) {
+            skip = true;
+        }
+        if (skip) {
             ++parser.pos;
             continue;
         }
