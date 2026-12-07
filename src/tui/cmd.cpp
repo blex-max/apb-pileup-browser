@@ -6,13 +6,15 @@
 
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
-#include <unordered_set>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -20,6 +22,7 @@
 #include "log.hpp"
 #include "query.hpp"
 #include "state.hpp"
+#include "tui/parse_select.hpp"
 #include "tui_assert.hpp"
 #include "utility/cleanup.hpp"
 #include "version.hpp"
@@ -39,34 +42,41 @@ struct Cmd {
 
 // --- HELPERS --- //
 
-static std::pair<std::string_view, std::string_view>
-cmd_split_first_space (std::string_view s)
+static std::pair<std::string_view, std::string_view> cmd_split_first (
+    std::string_view s, char c
+)
 {
-  const auto start = s.find_first_not_of (' ');
-  if (start == std::string_view::npos) {
-    return {};
+  // trim leading whitespace
+  while (!s.empty() && s.front() == ' ') {
+    s.remove_prefix (1);
   }
-  s.remove_prefix (start);
-  auto pos = s.find (' ');
+  auto pos = s.find (c);
   if (pos == std::string_view::npos) {
-    return {s, {}};  // no args
+    // trim any trailing whitespace on final token only
+    while (!s.empty() && s.back() == ' ') {
+      s.remove_suffix (1);
+    }
+    return {s, {}};  // no c
   }
   return {s.substr (0, pos), s.substr (pos + 1)};
 }
 
-static std::vector<std::string_view> cmd_split_whitespace (
-    std::string_view s
-)
+static std::vector<std::string_view> cmd_split (std::string_view s, char c)
 {
   std::vector<std::string_view> out;
-  auto [f, rest] = cmd_split_first_space (s);
-  while (!f.empty()) {
-    out.push_back (f);
-    const auto tmp = cmd_split_first_space (rest);
-    f = tmp.first;
+  auto [tok, rest] = cmd_split_first (s, c);
+  while (!tok.empty()) {
+    out.push_back (tok);
+    const auto tmp = cmd_split_first (rest, c);
+    tok = tmp.first;
     rest = tmp.second;
   }
   return out;
+}
+
+static auto cmd_split_space (std::string_view s)
+{
+  return cmd_split (s, ' ');
 }
 
 // does s contain test
@@ -141,6 +151,9 @@ std::vector<std::string> build_cmd_ref_table()
   return lines;
 }
 
+// reports only the extended errcode to avoid giving misleading
+// error messages due to internal manipulation of user sql in
+// `set_query`. FIXME: it's probably possible to do better...
 #define CMD_TRY_APPLY_QUERY(query, incomingSql, successMsg)         \
   do {                                                              \
     if (const auto rc = g_db::set_query (query); rc != SQLITE_OK) { \
@@ -170,86 +183,252 @@ static constexpr Cmd quitCmd{
     }
 };
 
-static constexpr auto colNames =
-    std::to_array<std::string_view> ({"col", "c"});
+static constexpr auto colNames = std::to_array<std::string_view> ({"col"});
 static constexpr auto colDesc = std::to_array<std::string_view> ({
     "Show/hide read data columns in the",
     "table pane. For a list of available",
-    "columns, check the manual or run `? col`.",
+    "columns, check the manual or run `? select`.",
 });
 static constexpr Cmd colCmd{
     colNames, "<field-name>...", colDesc,
+    // TODO: add tests
+    // FIXME: oh for a ctx pointer
     [] (std::string_view args) -> CmdResult {
-      const auto tokens = cmd_split_whitespace (args);
-      if (tokens.size() < 1) {
-        return {
-            false, CMD_FMT_MISUSE ("takes one or more arguments", colCmd)
-        };
-      }
-
-      // check dups
-      std::unordered_set<std::string_view> seen;
-      std::unordered_set<std::string_view> dups;
-      for (const auto& tok : tokens) {
-        if (!seen.insert (tok).second) {
-          dups.insert (tok);
+      // Names of columns in tui_records as written in the schema.
+      // Statically allocated on first call to cmd.
+      static std::vector<std::string> schemaColNames = []() {
+        std::vector<std::string> out;
+        sqlite3_stmt* o_stmtSchemaNames = nullptr;
+        Defer cleanup_stmtSchemaNames ([&o_stmtSchemaNames]() {
+          sqlite3_finalize (o_stmtSchemaNames);
+        });
+        TUI_S3_EXPECT (
+            sqlite3_prepare_v2 (
+                g_db::conn,
+                R"sql(SELECT name FROM pragma_table_info ('tui_records'))sql",
+                -1, &o_stmtSchemaNames, NULL
+            ),
+            SQLITE_OK
+        );
+        TUI_S3_EXPECT (sqlite3_step (o_stmtSchemaNames), SQLITE_ROW);
+        const auto nCol = sqlite3_column_count (o_stmtSchemaNames);
+        TUI_ASSERT (nCol > 0);
+        for (int i = 0; i < nCol; i++) {
+          schemaColNames.emplace_back (
+              reinterpret_cast<const char*> (
+                  sqlite3_column_text (o_stmtSchemaNames, i)
+              ),
+              sqlite3_column_bytes (o_stmtSchemaNames, i)
+          );
         }
-      }
-      if (!dups.empty()) {
+        return out;
+      }();
+
+      CMD_CLEAN_SQL (args, selectCmd);
+
+      if (args == "*") {
         return {
             false, CMD_FMT_MISUSE (
-                       fmt::format (
-                           "duplicated arg/s {}", fmt::join (dups, ", ")
-                       ),
-                       colCmd
+                       "glob selection of columns is not allowed", colCmd
                    )
         };
       }
 
-      auto& tableCols = g_ui::tableCols;
-      std::vector<std::string> nowVisible;
-      std::vector<std::string> nowHidden;
-      for (const auto& tok : tokens) {
-        bool tokMatch = false;
-        for (auto& col : tableCols) {
-          if (tok == col.fieldName) {
-            tokMatch = true;
-            if (col.visible) {
-              nowHidden.emplace_back (tok);
+      auto curSelTerms = g_db::userQuery.select;
+      if (args.empty()) {
+        curSelTerms.clear();
+      }
+      else {
+        // NOTE: apb disables double quotes faling back to string literal via compile time sqlite options.
+        // NOTE: sqlite identifiers are case-insensitive... but sqlite
+        // returns them as cased from column_name.
+        // NOTE: queries prefixed with the table name like `r.a` are named `a` by sqlite3_column_name.
+        // I do not expect users to prefix column names hence I am not checking, and unless they did
+        // tui_records.a (the internal unadvertised table name) it would break anyway on attempting to prepare, so...
+
+        std::string sqlCheckSelectNames =
+            fmt::format ("SELECT {} FROM tui_records LIMIT 0;", args);
+        sqlite3_stmt* o_stmtNameCheck = nullptr;
+        Defer cleanup ([&o_stmtNameCheck]() {
+          sqlite3_finalize (o_stmtNameCheck);
+        });
+        const char* sqlTail = nullptr;
+        // FIXME: g_ -> t_
+        if (const auto rc = sqlite3_prepare_v2 (
+                g_db::conn, sqlCheckSelectNames.c_str(), -1,
+                &o_stmtNameCheck, &sqlTail
+            );
+            rc != SQLITE_OK) {
+          return {false, CMD_FMT_FAIL (sqlite3_errmsg (g_db::conn))};
+        }
+        const auto nCol = sqlite3_column_count (o_stmtNameCheck);
+        TUI_ASSERT (nCol > 0);
+
+        std::remove_reference_t<decltype (*apb_lex_select (args))> selToks;
+        if (const auto ret = apb_lex_select (args); !ret) {
+          return {false, CMD_FMT_FAIL (to_string (ret.error()))};
+        }
+        else {
+          selToks = *ret;
+        }
+        // TODO: maybe not the following in release builds? Fail gracefully.
+        TUI_ASSERT (nCol == selToks.size(), nCol, selToks.size(), args);
+
+        std::vector<apb_sel_term_t> newSelTerms;
+        newSelTerms.reserve (nCol);
+        for (size_t i = 0; i < nCol; i++) {
+          const auto& iLexeme = selToks[i];
+          const std::string_view iSqliteIdent{
+              sqlite3_column_name (o_stmtNameCheck, static_cast<int> (i)),
+              static_cast<size_t> (sqlite3_column_bytes (
+                  o_stmtNameCheck, static_cast<int> (i)
+              ))
+          };
+          bool iTokIsIdentifier = false;
+
+          // Check latest term i does not shadow an identifier
+          // used by any of the previously processed terms:
+          for (size_t j = 0; j < i; j++) {
+            if (newSelTerms[j].identifier == iSqliteIdent) {
+              // identifier is duplicate
+              return {
+                  false,
+                  CMD_FMT_MISUSE (
+                      fmt::format (
+                          "identifier \"{}\" is repeated", iSqliteIdent
+                      ),
+                      colCmd
+                  )
+              };
             }
-            else {
-              nowVisible.emplace_back (tok);
+          }
+
+          // unquote the token if quoted, else do nothing:
+          // NOTE: this is busted for the form
+          // "expr" "my alias". However, in that case
+          // iUnquotedTok still will not match iSqliteIdent.
+          // Therefore it doesn't matter when interpreting
+          // the token.
+          // TODO: verify the above.
+          std::string_view iUnquotedTok = iLexeme;
+          if (const auto& firstCh = iUnquotedTok.front();
+              ((firstCh == '"' || firstCh == '`') &&
+               firstCh == iUnquotedTok.back()) ||
+              (firstCh == '[' && iUnquotedTok.back() == ']')) {
+            iUnquotedTok.remove_prefix (1);
+            iUnquotedTok.remove_suffix (1);
+          }
+          // interpret meaning of i token:
+          if (iUnquotedTok.size() == iSqliteIdent.size() &&
+              sqlite3_strnicmp (
+                  iUnquotedTok.data(), iSqliteIdent.data(),
+                  static_cast<int> (iUnquotedTok.size())
+              ) == 0) {
+            iTokIsIdentifier = true;
+            // since we have already prepared the select terms against the
+            // records table, the above can only be true if the token
+            // is a valid identifier of a column in tui_records:
+            TUI_ASSERT (
+                std::find (
+                    begin (schemaColNames), end (schemaColNames),
+                    iUnquotedTok
+                ) != end (schemaColNames),
+                iUnquotedTok
+            );
+          }
+          else {
+            // token must be an expression, and does not refer
+            // to column defined in the schema.
+            // Check the identifier does not shadow a table col
+            // (which sqlite allows):
+            if (const auto it = std::find (
+                    begin (schemaColNames), end (schemaColNames),
+                    iSqliteIdent
+                );
+                it != end (schemaColNames)) {
+              // alias shadows a column name
+              return {
+                  false,
+                  CMD_FMT_MISUSE (
+                      fmt::format (
+                          "alias {} shadows a pre-existing table column",
+                          iSqliteIdent
+                      ),
+                      colCmd
+                  )
+              };
             }
-            col.visible = !col.visible;
+          }
+          // alias validated:
+          newSelTerms.emplace_back (
+              std::string{iLexeme}, std::string{iSqliteIdent},
+              iTokIsIdentifier
+          );
+        }
+
+        // TODO/FIXME: could check for illegal tokens (e.g. displaying blobs in table view),
+        // though it's really up to the user if they want to mess up the display.
+
+        /* toggle tokens against existing column requests */
+        for (size_t i = 0; i < curSelTerms.size();) {
+          const auto& curT = curSelTerms[i];
+          bool curTErased = false;
+          for (size_t j = 0; j < newSelTerms.size(); j++) {
+            const auto& newT = newSelTerms[j];
+            if (newT.identifier == curT.identifier) {
+              // the older term is being superceded.
+              curSelTerms.erase (begin (curSelTerms) + i);
+              curTErased = true;
+              if (newT.tokIsIdentifier) {
+                // referring to a previously selected column by the
+                // given name, indicating a request to toggle the
+                // column off. Therefore the term should not
+                // appear at all in the final terms.
+                newSelTerms.erase (begin (newSelTerms) + j);
+              }
+              // else reassigning the name to a new column,
+              // and the new term should appear in the final
+              // terms (but not the older term).
+              // must break after erasing or j-loop will be busted.
+              break;
+            }
+          }
+          // if curT has been erased, elements will have moved down by one,
+          // and the next element is available at i without incrementing.
+          if (curTErased) {
             continue;
           }
+          i++;
         }
-        if (!tokMatch) {
-          return {
-              false, CMD_FMT_FAIL (
-                         fmt::format (
-                             "Column \"{}\" not known or "
-                             "unavailable for display",
-                             tok
-                         )
-                     )
-          };
-        }
+        // in display, pre-existing columns should come first in the ordering,
+        // new columns should be added to the right:
+        curSelTerms.append_range (newSelTerms);
       }
 
-      std::string outMsg;
-      if (!nowVisible.empty()) {
-        outMsg +=
-            fmt::format ("Showing: {}", fmt::join (nowVisible, ", "));
-      }
-      if (!nowHidden.empty()) {
-        if (!outMsg.empty()) {
-          outMsg += "|";
-        }
-        outMsg += fmt::format ("Hiding: {}", fmt::join (nowHidden, ", "));
-      }
 
-      return {true, outMsg};
+      // RECAP: I was implementing the aggregate query which would retrieve
+      // widths for columns user is requesting to display. In doing so I realised
+      // I would need to gain more perspective on how the column command
+      // was going to work, and how it was going to pass data to `set_query`, to
+      // fully know where it was best to make that width query.
+      // I have attempted to translate my intention into current `col` command
+      // implementation here, but it is untested/unverified, and needs a look
+      // over first to ensure completeness also.
+      // The correct place to retrieve widths is within set_query, as
+      // it is at that point that arbitrary user-generated columns have had
+      // their results caluclated.
+
+      // OLD RECAP:
+      // Now for each token, if it has an alias, we want to materialise on
+      // the temp table so the custom field can be referred to by name in
+      // WHERE/ORDER BY.
+      // Otherwise we can just add to select statement unaltered.
+      // Select statement will always start with mandatory columns.
+      // Any columns in statement after that point we will try to display
+      // as a column with col_to_string
+      // TODO!
+
+      CMD_TRY_APPLY_QUERY (curSelTerms, args, CMD_GENERIC_SUCCESS);
     }
 };
 
@@ -504,7 +683,7 @@ static constexpr auto toggleDesc = std::to_array<std::string_view> ({
 static constexpr Cmd toggleCmd{
     toggleNames, "<option>", toggleDesc,
     [] (std::string_view args) -> CmdResult {
-      const auto tokens = cmd_split_whitespace (args);
+      const auto tokens = cmd_split_space (args);
       if (tokens.size() != 1) {
         return {
             false, CMD_FMT_MISUSE ("takes a single argument", toggleCmd)
@@ -541,7 +720,7 @@ static constexpr auto helpDesc = std::to_array<std::string_view> ({
 static constexpr Cmd helpCmd{
     helpNames, "[(nav|cmd|col)]", helpDesc,
     [] (std::string_view args) -> CmdResult {
-      const auto tokens = cmd_split_whitespace (args);
+      const auto tokens = cmd_split_space (args);
       if (tokens.size() > 1) {
         return {false, CMD_FMT_MISUSE ("too many args", helpCmd)};
       }

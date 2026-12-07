@@ -1,12 +1,14 @@
 #include "query.hpp"
 
 #include <fmt/format.h>
+#include <fmt/ranges.h>
 #include <sqlite3.h>
 
 #include <algorithm>
 #include <cctype>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -157,41 +159,103 @@ namespace tui_state::db {
 // to take a context object of ptrs to all relevant globals
 int set_query (const QueryFragments& query)
 {
-  std::string userQuerySuffix;
+  // // FIXME: NOV 29TH this is as far as I got with displaying arbitrary
+  // // cols before realising it's not the most important thing to focus
+  // // on before I leave. I also realised that a better way to get the
+  // // alias for each column, and thereby support `f foo` style aliasing
+  // // also might be to prepare a throwaway select statement in the command,
+  // // use get column name, and if the result == the token | the token - quotes,
+  // // then no alias was used. But I need to check this. I definitely want to
+  // // keep the toggling-columns interface, so it is necessary to lex the input
+  // // check for dups, check for shadowing of preexisting columns, and add/remove
+  // // individual tokens. Aliases are mandatory all terms except those which
+  // // refer only to prexisting columns. This ensures I can reliably identify
+  // // columns for toggling and avoids the USER getting confused about
+  // // the name of the column needing to be quoted if it's called e.g.
+  // // "basequal > 20"...
+
+  /* Prepare raw sql strings from user query */
+  // Materialise temp table of ordered rowids of `tui_records` from user
+  // query, to avoid paying the cost of sorting every frame, and on
+  // that table materialse aliased user-specified columns so they are
+  // available to retrieve when joined back to tui_records for display.
+  std::string sqlCreateQueryTable =
+      "CREATE TEMP TABLE new_ordered_query AS SELECT id, source_id";
+  // Replace temp table from previous query, if it exists.
+  constexpr std::string_view sqlReplaceQueryTable =
+      R"sql(DROP TABLE IF EXISTS ordered_query; ALTER TABLE new_ordered_query RENAME TO ordered_query;)sql";
+  // measure max width needed for each user-specified column to display in table pane.
+  std::string sqlGetMaxUserColWidths = "SELECT ";
+  // create paging statment display with fixed prefix for retreiving mandatory
+  // columns and appending any user-specified columns.
+  std::string sqlTuiDisplayQuery{display_stmt_spec_t::sqlDisplayPrefix};
+
+  constexpr std::string_view commaSpace = ", ";
+  for (size_t i = 0; i < query.select.size(); i++) {
+    const auto& selTerm = query.select[i];
+    if (selTerm.asAlias != std::nullopt) {
+      sqlCreateQueryTable += commaSpace;
+      sqlCreateQueryTable += selTerm.tok;
+      sqlTuiDisplayQuery += commaSpace;
+      sqlTuiDisplayQuery += selTerm.tok;
+    }
+    if (i > 0) {
+      // GetMax has no mandatory columns, so
+      // the inital element does not need a
+      // preceeding separator
+      sqlGetMaxUserColWidths += commaSpace;
+    }
+    sqlGetMaxUserColWidths += fmt::format ("max(length({}))", selTerm.tok);
+  }
+  // The following two statements are now complete:
+  sqlGetMaxUserColWidths +=
+      " FROM ordered_query JOIN tui_records r ON r.id = o.id;";
+  // For pagin display, statement wherein the starting row (offset) and number
+  // of rows to be retrieved can be set by bind parameters `?1` and `?2` respectively,
+  // allowing per-frame retrieval of only the tranche of reads which is
+  // currently to be displayed on screen.
+  sqlTuiDisplayQuery +=
+      " FROM ordered_query JOIN tui_records r ON r.id = o.id WHERE "
+      "o.rowid > ?1 ORDER BY o.rowid LIMIT ?2;";
+  // The query table will be further extended with any user-specified filters and sorts.
+  sqlCreateQueryTable += " FROM tui_records ";
+
   // build WHERE
   if (!query.where.empty()) {
-    userQuerySuffix.append ("WHERE ");
-    userQuerySuffix.append (query.where);
+    sqlCreateQueryTable.append ("WHERE ");
+    sqlCreateQueryTable.append (query.where);
     // add newline to avoid issues from user sql e.g. trailing
     // -- comment
-    userQuerySuffix.append ("\n");
+    sqlCreateQueryTable.append ("\n");
   }
 
   // order by source is mandatory for purposes
   // of multi-alignment view. Irrelevant
   // for single-file view.
-  userQuerySuffix.append (" ORDER BY source_id");
+  sqlCreateQueryTable.append (" ORDER BY source_id");
   if (!query.orderBy.empty()) {
-    userQuerySuffix.append (", ");
-    userQuerySuffix.append (query.orderBy);
-    userQuerySuffix.append ("\n");
+    sqlCreateQueryTable.append (", ");
+    sqlCreateQueryTable.append (query.orderBy);
+    sqlCreateQueryTable.append ("\n");
   }
+  // All raw sql now complete
+  sqlCreateQueryTable += ";";
+
+  DLOG (
+      fmt::format (
+          "After appending user terms, temp table creation "
+          "statement is: {}",
+          sqlCreateQueryTable
+      )
+  );
 
   {
-    // Materialise temp table of ordered rowids of `tui_records` from user
-    // query, to avoid paying the cost of sorting every frame.
-    const auto sqlCreateTempTable = fmt::format (
-        "CREATE TEMP TABLE new_ordered_query AS SELECT id, source_id FROM "
-        "tui_records "
-        "{}\n;",
-        userQuerySuffix
-    );
     sqlite3_stmt* o_createTblStmt = nullptr;
     Defer stmt_cleanup ([&o_createTblStmt]() {
       sqlite3_finalize (o_createTblStmt);
     });
     if (const auto rc = sqlite3_prepare_v2 (
-            conn, sqlCreateTempTable.data(), -1, &o_createTblStmt, NULL
+            conn, sqlCreateQueryTable.data(), -1, &o_createTblStmt, NULL
         );
         rc != SQLITE_OK) {
       return rc;
@@ -204,16 +268,9 @@ int set_query (const QueryFragments& query)
   }
 
   /* emplace new user query table */
-  // We have created the ordered table for the new user query above
-  // and it has successfully compiled. Now we can replace the previous
-  // user query table with it (if present).
   sqlite3_reset (displayStmt);  // reset, since stmt references old table
-  if (const auto rc = sqlite3_exec (
-          conn,
-          "DROP TABLE IF EXISTS ordered_query;"
-          "ALTER TABLE new_ordered_query RENAME TO ordered_query;",
-          NULL, NULL, NULL
-      );
+  if (const auto rc =
+          sqlite3_exec (conn, sqlReplaceQueryTable, NULL, NULL, NULL);
       rc != SQLITE_OK) {
     // DROP will fail if there are any active statements.
     // This shouldn't be possible - it is just defensive
@@ -284,18 +341,30 @@ int set_query (const QueryFragments& query)
     TUI_ASSERT (rc == SQLITE_DONE, rc);
   }
 
+  /* get user col widths */
+  {
+    sqlite3_stmt* o_widthStmt = nullptr;
+    TUI_S3_EXPECT (
+        sqlite3_prepare_v2 (
+            conn, sqlGetMaxUserColWidths.c_str(), -1, &o_widthStmt, NULL
+        ),
+        SQLITE_OK
+    );
+    Defer cleanup ([&o_widthStmt]() { sqlite3_finalize (o_widthStmt); });
+    TUI_S3_EXPECT (sqlite3_step (o_widthStmt), SQLITE_ROW);
+    const auto nCol = sqlite3_column_count (o_widthStmt);
+    TUI_ASSERT (nCol == query.select.size());
+    for (int i = 0; i < nCol; ++i) {
+      // TODO: where am I storing this?
+      sqlite3_column_int (o_widthStmt, i);
+    }
+  }
+
+  /* prepare display statement */
   sqlite3_stmt* br_newDisplayStmt = nullptr;
-  // prepare statement wherein the starting row (offset) and number of rows to be retrieved can
-  // be set by bind parameters `?1` and `?2` respectively, allowing
-  // per-frame retrieval of only the tranche of reads which is
-  // currently to be displayed on screen.
   TUI_S3_EXPECT (
       sqlite3_prepare_v2 (
-          conn,
-          "SELECT r.* FROM ordered_query o "
-          "JOIN tui_records r ON r.id = o.id "
-          "WHERE o.rowid > ?1 ORDER BY o.rowid LIMIT ?2;",
-          -1, &br_newDisplayStmt, NULL
+          conn, sqlTuiDisplayQuery.c_str(), -1, &br_newDisplayStmt, NULL
       ),
       SQLITE_OK
   );
@@ -303,6 +372,8 @@ int set_query (const QueryFragments& query)
   sqlite3_finalize (displayStmt);
   displayStmt = br_newDisplayStmt;
 
+  // FIXME: separate select terms from filter terms for the sake of undo stack (randomly placed),
+  // or improve undo stack management
   while (queryUndoStack.size() > 7) {
     queryUndoStack.erase (begin (queryUndoStack));
   }

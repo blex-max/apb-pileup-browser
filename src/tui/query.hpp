@@ -9,8 +9,11 @@
 #include <string_view>
 #include <vector>
 
+#include "tui/parse_select.hpp"
+
 // User-supplied query components input at command prompt
 struct QueryFragments {
+  std::vector<apb_sel_term_t> select;
   std::string where;
   std::string orderBy;
 };
@@ -62,7 +65,20 @@ namespace tui_state::db {
 inline constinit sqlite3* conn = nullptr;
 inline constinit QueryFragments userQuery;
 inline constinit std::vector<QueryFragments> queryUndoStack;
+
+struct display_stmt_spec_t {
+  enum idx_t : uint8_t {
+    start = 0,
+    cig32,
+    seq,
+    qual,
+    source_id,
+  };
+  static constexpr std::string_view sqlDisplayPrefix =
+      "SELECT r.start, r.cig32, r.seq, r.qual, r.source_id";
+};
 inline constinit sqlite3_stmt* displayStmt = nullptr;
+
 inline constinit uint64_t nQueryRows = 0;  // rows in current query table
 inline constinit int32_t displayScrollOffset = 0;
 inline constinit uint64_t dbTotalRows = 0;

@@ -45,6 +45,18 @@ target_compile_definitions(fmt-header-only INTERFACE FMT_HEADER_ONLY=1)
 add_library(sqlite3 STATIC vendor/sqlite/sqlite3.c vendor/sqlite/qrf.c)
 target_include_directories(sqlite3 SYSTEM PUBLIC "${CMAKE_SOURCE_DIR}/vendor/sqlite")
 target_link_libraries(sqlite3 PRIVATE Threads::Threads ${CMAKE_DL_LIBS})
+target_compile_definitions(sqlite3 PRIVATE
+  SQLITE_DQS=0 # no "double-quoted" string literal fallback
+  SQLITE_DEFAULT_FOREIGN_KEYS=1
+  SQLITE_THREADSAFE=0 # sqlite is only used from one thread
+  SQLITE_ENABLE_MATH_FUNCTIONS
+  SQLITE_OMIT_LOAD_EXTENSION # apbext is registered statically
+  SQLITE_OMIT_DEPRECATED
+  SQLITE_OMIT_SHARED_CACHE
+  SQLITE_OMIT_DECLTYPE
+  SQLITE_LIKE_DOESNT_MATCH_BLOBS
+  SQLITE_USE_ALLOCA
+)
 if(UNIX AND NOT APPLE)
   target_link_libraries(sqlite3 PRIVATE m)
 endif()
@@ -91,6 +103,7 @@ add_executable(apb
   src/apb_db/apb_db_transform_hts.cpp
   src/tui/tb2_impl.cpp
   src/tui/sqlite_col.cpp
+  src/tui/parse_select.cpp
   src/tui/cmd.cpp
   src/tui/event.cpp
   src/tui/input.cpp
@@ -162,6 +175,7 @@ if(APB_BUILD_TESTS)
     src/apb_db/apb_db_transform_hts.cpp
     src/apb_db/apb_db_core.cpp
     src/tui/sqlite_col.cpp
+    src/tui/parse_select.cpp
     src/tui/cmd.cpp
     src/tui/query.cpp
     src/tui/state.cpp

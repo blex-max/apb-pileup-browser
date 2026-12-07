@@ -9,10 +9,6 @@
 
 namespace schema {
 
-inline constexpr std::string_view sqlSetFK = R"sql(
-PRAGMA foreign_keys = ON;
-)sql";
-
 // CHECKs repeated in the TUI's PileupMetadata::valid();
 // keep both in sync
 inline constexpr std::string_view sqlCreateLocusTable =
@@ -116,7 +112,12 @@ CREATE TABLE pileup_records (
 )sql";
 
 // One row per SAM record.
-// In the future, this schema may become more extensible
+// FIXME: despite choosing for now not to support
+// arbitrary databases and to step back momentarily
+// from creating bindings, it is still probably
+// worthwhile future-proofing to retain nullability
+// (some of which I have walked back) and extensibility
+// in this schema.
 inline constexpr std::string_view sqlCreateSAMTable =
     R"sql(
 CREATE TABLE sam_records (

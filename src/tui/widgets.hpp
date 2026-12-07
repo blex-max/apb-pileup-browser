@@ -2,26 +2,15 @@
 
 #include <sqlite3.h>
 
-#include <array>
 #include <cstdint>
 #include <string>
-#include <string_view>
 
 #include "extb/box/box.hpp"
 #include "extb/extb.hpp"
 #include "helpblocks.hpp"
 #include "input.hpp"
 
-struct ColMetadata {
-  bool visible;
-  const std::string_view fieldName;
-  const uint16_t displayWidth;
-  std::string (*const fn_retrieve_from_db) (sqlite3_stmt*);
-};
-
 namespace tui_state::ui {
-
-extern std::array<ColMetadata, 10> tableCols;
 
 // last resize left terminal too small; widget geometry is stale
 inline constinit bool tooSmall = false;

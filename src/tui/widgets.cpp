@@ -18,7 +18,6 @@
 #include <utility>
 #include <vector>
 
-#include "apb_db/apb_db_schema.hpp"
 #include "drawing_chars.hpp"
 #include "extb/box/box.hpp"
 #include "extb/box/span.hpp"
@@ -41,61 +40,14 @@ constexpr e2::Style none{};
 constexpr e2::Style dim{.fg = TB_DIM};
 constexpr e2::Style bold{.fg = TB_BOLD};
 
-// integer column as text, NULL as *
 static std::string val_or_star (sqlite3_stmt* row, int idx)
 {
+  // FIXME: this is the only caller of col_to_string
+  // So why doesn't col_to_string just return * directly?
+  // Possibly a good reason but I can't see one right now.
   const auto v = col_to_string (row, idx);
   return v ? *v : "*";
 }
-
-namespace tui_state::ui {
-
-// FIXME: add tests for NULL -> "*"
-constinit std::array<ColMetadata, 10> tableCols{{
-    {false, "qpos", 6,
-     [] (sqlite3_stmt* row) {
-       return val_or_star (row, schema::UserReadViewSelect::qpos);
-     }},
-    {true, "basequal", 12,
-     [] (sqlite3_stmt* row) {
-       return val_or_star (row, schema::UserReadViewSelect::basequal);
-     }},
-    {true, "flag", 6,
-     [] (sqlite3_stmt* row) {
-       return val_or_star (row, schema::UserReadViewSelect::flag);
-     }},
-    {true, "mapq", 6,
-     [] (sqlite3_stmt* row) {
-       return val_or_star (row, schema::UserReadViewSelect::mapq);
-     }},
-    {false, "start", 14,
-     [] (sqlite3_stmt* row) {
-       return std::to_string (
-           sqlite3_column_int64 (row, schema::UserReadViewSelect::start)
-       );
-     }},
-    {false, "end", 14,
-     [] (sqlite3_stmt* row) {
-       return val_or_star (row, schema::UserReadViewSelect::end);
-     }},
-    {true, "cigar", 16,
-     [] (sqlite3_stmt* row) {
-       return val_or_star (row, schema::UserReadViewSelect::cigar);
-     }},
-    {false, "qname", 21,
-     [] (sqlite3_stmt* row) {
-       return val_or_star (row, schema::UserReadViewSelect::qname);
-     }},
-    {false, "mtid", 10,
-     [] (sqlite3_stmt* row) {
-       return val_or_star (row, schema::UserReadViewSelect::mtid);
-     }},
-    {false, "mstart", 14, [] (sqlite3_stmt* row) {
-       return val_or_star (row, schema::UserReadViewSelect::mstart);
-     }},
-}};
-
-}  // namespace tui_state::ui
 
 // --- helpers --- //
 
@@ -322,8 +274,15 @@ bool size_main_widgets()
 
 namespace draw_table {
 
+struct header_def_t {
+  std::string name;
+  size_t width;
+};
+
+// FIXME: in progress! We need to draw the data first, then write the header
+// hmm...
 static void header (
-    const e2::HLine& headerLine, const std::span<const ColMetadata*> cols
+    const e2::HLine& headerLine, const std::span<const header_def_t> cols
 )
 {
   TUI_ASSERT (valid (headerLine), headerLine);
@@ -333,14 +292,14 @@ static void header (
       {.x = first (headerLine.xspan), .y = headerLine.y}
   };
   std::string lpb_assembled;  // lpb_ loop buffer
-  for (const auto* col : cols) {
+  for (const auto& col : cols) {
     // assemble field into "centered" title string
     // write and advance
     uint16_t padL = 0;
     uint16_t padR = 0;
-    const auto fieldWidth = static_cast<int> (col->displayWidth);
-    const auto fieldName = col->fieldName;
+    const auto& fieldName = col.name;
     const auto fieldNameLen = static_cast<int> (fieldName.size());
+    const auto fieldWidth = static_cast<int> (col.width);
     if (fieldNameLen < fieldWidth) {
       padL = static_cast<uint16_t> ((fieldWidth - fieldNameLen) / 2);
       padR = static_cast<uint16_t> (fieldWidth - fieldNameLen) - padL;
@@ -432,11 +391,11 @@ namespace draw_aln {
 namespace {
 // seq1 internals
 
-struct ReadAlnFields {
+struct read1_basic_fields_t {
   int64_t rStart;
+  std::span<const uint32_t> cig;  // valid until next step/reset
   std::optional<std::string> seq;
   std::optional<std::string> qual;
-  std::span<const uint32_t> br_cig;  // valid until next step/reset
 };
 
 
@@ -473,23 +432,22 @@ std::string clip_label (uint32_t op)
   );
 }
 
-ReadAlnFields get_seq1_read_fields (sqlite3_stmt* br_stmtRow)
+read1_basic_fields_t get_seq1_read_fields (sqlite3_stmt* br_stmtRow)
 {
   const auto* br_cig = static_cast<const uint32_t*> (
-      sqlite3_column_blob (br_stmtRow, schema::UserReadViewSelect::cig32)
+      sqlite3_column_blob (br_stmtRow, g_db::display_stmt_spec_t::cig32)
   );
-  // after column_blob, per sqlite3 docs
   const auto nCig = static_cast<size_t> (sqlite3_column_bytes (
-                        br_stmtRow, schema::UserReadViewSelect::cig32
+                        br_stmtRow, g_db::display_stmt_spec_t::cig32
                     )) /
                     sizeof (uint32_t);
   return {
       .rStart = sqlite3_column_int64 (
-          br_stmtRow, schema::UserReadViewSelect::start
+          br_stmtRow, g_db::display_stmt_spec_t::start
       ),
-      .seq = col_text (br_stmtRow, schema::UserReadViewSelect::seq),
-      .qual = col_text (br_stmtRow, schema::UserReadViewSelect::qual),
-      .br_cig = {br_cig, nCig}
+      .cig = {br_cig, nCig},
+      .seq = col_text (br_stmtRow, g_db::display_stmt_spec_t::seq),
+      .qual = col_text (br_stmtRow, g_db::display_stmt_spec_t::qual)
   };
 };
 
@@ -522,12 +480,12 @@ struct Seq1FrameArgs {
 // labels, e.g. h(4). Truncated at pan bounds (see
 // draw_main_to_buffer).
 static void clips1 (
-    const int16_t yStart, const ReadAlnFields& readFields,
+    const int16_t yStart, const read1_basic_fields_t& readFields,
     const Seq1FrameArgs& fa, const std::optional<int> qualYOffset,
     const e2::Style& qualStyle
 )
 {
-  const auto cig = readFields.br_cig;
+  const auto cig = readFields.cig;
   const auto nCig = cig.size();
 
   // set cell by genomic position; no-op outside pane
@@ -623,7 +581,7 @@ struct InsPlacement {
 // insertion track row where its text, ^ + bases, overlaps no
 // other. Returns the placements and the number of rows used.
 static std::pair<std::vector<InsPlacement>, int> place_ins (
-    const ReadAlnFields& readFields, const Seq1FrameArgs& fa
+    const read1_basic_fields_t& readFields, const Seq1FrameArgs& fa
 )
 {
   const int64_t rightGPos =
@@ -633,8 +591,8 @@ static std::pair<std::vector<InsPlacement>, int> place_ins (
   std::vector<int64_t> rowEnds;
   auto iGc = readFields.rStart;
   size_t iQuery = 0;
-  for (size_t iOp = 0; iOp < readFields.br_cig.size(); iOp++) {
-    const auto op = readFields.br_cig[iOp];
+  for (size_t iOp = 0; iOp < readFields.cig.size(); iOp++) {
+    const auto op = readFields.cig[iOp];
     const auto len = bam_cigar_oplen (op);
     const auto anchorGPos = iGc - 1;
     if (bam_cigar_op (op) == BAM_CINS &&
@@ -666,7 +624,7 @@ static std::pair<std::vector<InsPlacement>, int> place_ins (
 // insertion track, with quality beneath on the same row of the
 // insertion quality track. Tracks are drawn if offsets given.
 static void ins1 (
-    const int16_t yStart, const ReadAlnFields& readFields,
+    const int16_t yStart, const read1_basic_fields_t& readFields,
     const Seq1FrameArgs& fa, std::span<const InsPlacement> placements,
     const std::optional<int> insYOffset,
     const std::optional<int> insQualYOffset, const e2::Style& qualStyle
@@ -779,8 +737,8 @@ static e2::Delta seq1 (
   size_t iQuery = 0;
   // locus start always <= readFields.rStart
   // FOR EACH OP
-  for (size_t iOp = 0; iOp < readFields.br_cig.size(); iOp++) {
-    const auto op = readFields.br_cig[iOp];
+  for (size_t iOp = 0; iOp < readFields.cig.size(); iOp++) {
+    const auto op = readFields.cig[iOp];
     const auto opConsumeType = bam_cigar_type (bam_cigar_op (op));
     const auto opSz = bam_cigar_oplen (op);
     const auto opOnScreen = (iGc + opSz) >= fa.writeStartXGPos;
@@ -1114,8 +1072,8 @@ void draw_main_to_buffer()
       int stepRc = SQLITE_DONE;
       while ((seqWriteHead.y < seqWriteLim.y) &&
              (stepRc = sqlite3_step (g_db::displayStmt)) == SQLITE_ROW) {
-        const auto id = sqlite3_column_int64 (
-            g_db::displayStmt, schema::UserReadViewSelect::source_id
+        const auto id = sqlite3_column_int (
+            g_db::displayStmt, g_db::display_stmt_spec_t::source_id
         );
         if (multiAln &&
             ((headingFile == nullptr) || headingFile->id != id)) {
@@ -1134,6 +1092,14 @@ void draw_main_to_buffer()
             static_cast<int16_t> (seqWriteHead.y), g_db::displayStmt,
             seq1Frame
         );
+        // FIXME: since we're now going to draw arbitrary columns
+        // need to measure the display width of them first. We can
+        // do this with the user provided select terms like:
+        // SELECT max(length(c0)), max(length(c1)), max(length(c2))
+        // FROM ordered_query JOIN tui_records r ON r.id = o.id;
+        // (Use the alias for materialised columns)
+        // We set the minimum width to 4 for | NA | as displayed
+        // for blob columns (and | * | for NULL).
         if (showTable) {
           draw_table::row1 (seqWriteHead.y, g_db::displayStmt, row1Frame);
         }

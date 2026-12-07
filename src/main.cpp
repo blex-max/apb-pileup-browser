@@ -192,15 +192,7 @@ int main (int argc, char** argv)
   Defer log_deinit ([]() { apb_log::deinit(); });
 
   /* config */
-  // must configure before sqlite3 is initialised (which will happen
-  // when database is initalised).
-  if (const auto rc = sqlite3_config (SQLITE_CONFIG_MEMSTATUS, 1);
-      rc != SQLITE_OK) {
-    apb_log::log_push (
-        "Could not enable sqlite3 memory reporting. Memory "
-        "stats will be invalid"
-    );
-  }
+  // must register before any connection is opened
   if (const auto rc = sqlite3_auto_extension (
           reinterpret_cast<void (*)()> (sqlite3_apbext_init)
       );

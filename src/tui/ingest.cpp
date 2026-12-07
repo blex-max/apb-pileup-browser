@@ -20,7 +20,6 @@
 #include <vector>
 
 #include "apb_db/apb_db_core.hpp"
-#include "apb_db/apb_db_schema.hpp"
 #include "apb_db/apb_db_transform_hts.hpp"
 #include "describe.hpp"
 #include "utility/apb_assert.hpp"
@@ -182,10 +181,6 @@ static conn_or_failmsg_t open_new_db (
   int rc = sqlite3_open_v2 (
       name.c_str(), &conn, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, NULL
   );
-  if (rc == SQLITE_OK) {
-    // fk pragma is a no-op inside a transaction
-    rc = sqlite3_exec (conn, schema::sqlSetFK.data(), NULL, NULL, NULL);
-  }
   if (rc == SQLITE_OK) {
     rc = sqlite3_exec (conn, "BEGIN;", NULL, NULL, NULL);
   }

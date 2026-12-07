@@ -37,6 +37,8 @@ std::optional<std::string> col_to_string (sqlite3_stmt* stmt, int idx)
         static_cast<size_t> (sqlite3_column_bytes (stmt, idx))
     );
   case apb_col_type_t::sqlite_blob:
+    // NOTE: there is (bizzarely) no unicode char for NA,
+    // so don't think you know better.
     return "NA";
   case apb_col_type_t::sqlite_null:
     return std::nullopt;
