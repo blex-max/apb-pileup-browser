@@ -1,6 +1,6 @@
 # `apb` - A Pileup Browser
 
-APB ONLINE MANUAL: https://blex-max.github.io/apb-pileup-browser/
+APB ONLINE MANUAL: https://blex-max.github.io/apb-pileup-browser/  
 QUESTIONS?: https://github.com/blex-max/apb-pileup-browser/discussions
 
 `apb` is a terminal genome browser and read searcher.  
