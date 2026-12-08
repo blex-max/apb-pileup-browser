@@ -1,10 +1,11 @@
 # `apb` - A Pileup Browser
 
 APB ONLINE MANUAL: https://blex-max.github.io/apb-pileup-browser/
+QUESTIONS?: https://github.com/blex-max/apb-pileup-browser/discussions
 
 `apb` is a terminal genome browser and read searcher.  
 
-The TUI is tailored to exploratory viewing and pattern hunting at loci; the search syntax enables querying the loci to answer questions from very simple to highly complex.
+The TUI is tailored to exploratory viewing and pattern hunting at genomic loci; the search syntax enables querying the reads aligned to the loci to answer questions from very simple to highly complex.
 
 **Advantages:**
 - Complete display of alignment features, including insertions, deletions and soft clips.
@@ -81,9 +82,7 @@ General suggestions regarding improvements to commands and navigation are also a
 - Advanced motif and cigar searching extensions to the query parser.
 - Useful shorthands for common query operations, like subsetting the view to only reads which are in proper pairs.
 - Headless querying at the CLI, returning CSV results. This would allow use of apb programatically.
-- Bindings to scripting languages such as `Python` and `R` to enable querying via scripts.
-- Display of reads aligned to adjacent bases at the specified locus.
-- Accept arbitrary sqlite databases at the command line as long as they minimally conform to `apb`'s expectations.
+- Querying and display of reads nearby, as well as directly aligned to, the specified locus.
 
 ### Speculative Features
 
