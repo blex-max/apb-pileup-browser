@@ -3,7 +3,7 @@
 APB ONLINE MANUAL: https://blex-max.github.io/apb-pileup-browser/  
 QUESTIONS?: https://github.com/blex-max/apb-pileup-browser/discussions
 
-`apb` is a terminal genome browser and read searcher.  
+`apb` is a terminal-native alignment browser with SQL-enabled "read querying".  
 
 The TUI is tailored to exploratory viewing and pattern hunting at genomic loci; the search syntax enables querying the reads aligned to the loci to answer questions from very simple to highly complex.
 
