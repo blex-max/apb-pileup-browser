@@ -264,15 +264,14 @@ static constexpr Cmd colCmd{
         const auto nCol = sqlite3_column_count (o_stmtNameCheck);
         TUI_ASSERT (nCol > 0);
 
-        std::remove_reference_t<decltype (*apb_lex_select (args))> selToks;
-        if (const auto ret = apb_lex_select (args); !ret) {
-          return {false, CMD_FMT_FAIL (to_string (ret.error()))};
+        static std::vector<std::string_view> selToks;
+        if (selToks.size() < nCol) {
+          selToks.resize (static_cast<size_t> (nCol));
         }
-        else {
-          selToks = *ret;
+        if (const auto status = apb_lex_select (args, selToks);
+            status.code != apb_lex_status_t::success) {
+          return {false, CMD_FMT_FAIL (to_string (status))};
         }
-        // TODO: maybe not the following in release builds? Fail gracefully.
-        TUI_ASSERT (nCol == selToks.size(), nCol, selToks.size(), args);
 
         std::vector<apb_sel_term_t> newSelTerms;
         newSelTerms.reserve (nCol);
@@ -404,7 +403,6 @@ static constexpr Cmd colCmd{
         // new columns should be added to the right:
         curSelTerms.append_range (newSelTerms);
       }
-
 
       // RECAP: I was implementing the aggregate query which would retrieve
       // widths for columns user is requesting to display. In doing so I realised
